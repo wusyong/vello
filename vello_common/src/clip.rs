@@ -837,7 +837,7 @@ mod tests {
         first_strip_at_or_after, intersect,
     };
     use crate::geometry::RectU16;
-    use crate::kurbo::{Affine, BezPath, Rect};
+    use crate::kurbo::{Affine, BezPath, Cap, Join, Rect, Stroke};
     use crate::peniko::Fill;
     use crate::strip::Strip;
     use crate::strip_generator::{StripGenerator, StripStorage};
@@ -910,6 +910,79 @@ mod tests {
 
         clips.pop_root_viewport(&mut parent_generator);
         assert_eq!(clips.get().unwrap().shape, ClipShape::AxisAlignedRect(rect));
+    }
+
+    #[test]
+    fn clip_path_with_segment_at_right_edge_does_not_underflow() {
+        for width in [32_u16, 256] {
+            let edge = f64::from(width);
+            let mut generator = StripGenerator::new(width, 256, Level::baseline());
+            let mut clips = ClipContext::new();
+
+            // Partially visible clip whose right side contains a single-tile
+            // segment starting exactly at the viewport's right edge.
+            let mut visible_clip = BezPath::new();
+            visible_clip.move_to((0.0, 0.0));
+            visible_clip.line_to((edge + 3.0, 0.0));
+            visible_clip.line_to((edge + 3.0, 11.0));
+            visible_clip.line_to((edge, 8.0));
+            visible_clip.line_to((edge, 16.0));
+            visible_clip.line_to((0.0, 16.0));
+            visible_clip.close_path();
+
+            clips.push_clip_path(
+                visible_clip.iter(),
+                &mut generator,
+                Fill::NonZero,
+                Affine::IDENTITY,
+                None,
+            );
+            // Edge row coinciding with row 2 (`y = 8..12`) exercises the exact
+            // release-mode OOB slice path in `intersect_impl` as well as the
+            // debug-mode subtraction underflow in `cur_strip_fill_area`.
+            for rect in [
+                Rect::new(0.0, 0.5, edge + 4.0, 12.5),
+                Rect::new(0.0, 8.5, edge + 4.0, 11.5),
+            ] {
+                let mut rect_strips = StripStorage::default();
+                generator.generate_filled_rect_fast(&rect, &mut rect_strips, clips.get());
+                assert!(!rect_strips.strips.is_empty());
+            }
+            clips.pop_clip();
+
+            // Clip and stroke wholly past the right edge, beginning right at it.
+            let mut outside_clip = BezPath::new();
+            outside_clip.move_to((edge + 3.0, -3.0));
+            outside_clip.line_to((edge + 3.0, 11.0));
+            outside_clip.line_to((edge, 8.0));
+            outside_clip.line_to((edge, 0.0));
+            outside_clip.close_path();
+
+            clips.push_clip_path(
+                outside_clip.iter(),
+                &mut generator,
+                Fill::NonZero,
+                Affine::IDENTITY,
+                None,
+            );
+            assert!(clips.get().unwrap().path.strips.is_empty());
+
+            let mut line = BezPath::new();
+            line.move_to((edge + 1.5, -3.0));
+            line.line_to((edge + 1.5, 11.0));
+            let stroke = Stroke::new(3.0).with_caps(Cap::Butt).with_join(Join::Miter);
+            let mut stroke_strips = StripStorage::default();
+            generator.generate_stroked_path(
+                line.iter(),
+                &stroke,
+                Affine::IDENTITY,
+                None,
+                &mut stroke_strips,
+                clips.get().map(|c| c.path),
+            );
+            assert!(stroke_strips.strips.is_empty());
+            clips.pop_clip();
+        }
     }
 
     #[test]
