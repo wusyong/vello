@@ -569,8 +569,11 @@ impl Tiles {
                 (p1_x, p0_x)
             };
 
-            // Lines whose left-most endpoint exceed the right edge of the viewport are culled
-            if line_left_x > tile_columns as f32 {
+            // Lines whose left-most endpoint is at or past the right edge of the viewport are culled.
+            // machopo: `>=` rather than `>`; a line starting at `tile_columns` cannot affect pixels
+            // in `[0, tile_columns * Tile::WIDTH)` and would otherwise emit an out-of-bounds tile
+            // in the single-tile branch below.
+            if line_left_x >= tile_columns as f32 {
                 continue;
             }
 
@@ -920,7 +923,8 @@ impl Tiles {
             } else {
                 // Case line is fully contained within a single tile: These also cannot cross edges!
                 let tile = Tile::new_clamped(
-                    (line_left_x as u16).min(tile_columns + 1),
+                    // machopo: clamp to `tile_columns - 1`, matching the multi-tile branches above.
+                    (line_left_x as u16).min(tile_columns.saturating_sub(1)),
                     y_top_tiles,
                     line_idx,
                     ((f32::from(y_top_tiles) >= line_top_y) as u32) << WINDING_SHIFT,
@@ -986,8 +990,11 @@ impl Tiles {
                 (p1_x, p0_x)
             };
 
-            // Lines whose left-most endpoint exceed the right edge of the viewport are culled
-            if line_left_x > tile_columns as f32 {
+            // Lines whose left-most endpoint is at or past the right edge of the viewport are culled.
+            // machopo: `>=` rather than `>`; a line starting at `tile_columns` cannot affect pixels
+            // in `[0, tile_columns * Tile::WIDTH)` and would otherwise emit an out-of-bounds tile
+            // in the single-tile branch below.
+            if line_left_x >= tile_columns as f32 {
                 continue;
             }
 
@@ -1281,7 +1288,8 @@ impl Tiles {
             } else {
                 // Case: Line is fully contained within a single tile.
                 let tile = Tile::new_clamped(
-                    (line_left_x as u16).min(tile_columns + 1),
+                    // machopo: clamp to `tile_columns - 1`, matching the multi-tile branches above.
+                    (line_left_x as u16).min(tile_columns.saturating_sub(1)),
                     y_top_tiles,
                     line_idx,
                     ((f32::from(y_top_tiles) >= line_top_y) as u32) << WINDING_SHIFT,
@@ -1396,6 +1404,44 @@ mod tests {
                 p1: Point {
                     x: 3.0,
                     y: F_V_DIM + 13.0,
+                },
+            },
+        ];
+
+        let mut tiles = new_tiles();
+        tiles.assert_tiles_match(&lines, VIEW_DIM, VIEW_DIM, &[]);
+    }
+
+    #[test]
+    fn cull_lines_starting_at_right_edge() {
+        let lines = [
+            // Single-tile sloped segment starting exactly on the right edge.
+            Line {
+                p0: Point {
+                    x: F_V_DIM + 3.0,
+                    y: 11.0,
+                },
+                p1: Point { x: F_V_DIM, y: 8.0 },
+            },
+            // Single-tile vertical segment on the right edge.
+            Line {
+                p0: Point { x: F_V_DIM, y: 8.0 },
+                p1: Point {
+                    x: F_V_DIM,
+                    y: 11.0,
+                },
+            },
+            // Multi-tile vertical segment on the right edge.
+            Line {
+                p0: Point { x: F_V_DIM, y: 0.0 },
+                p1: Point { x: F_V_DIM, y: 8.0 },
+            },
+            // Multi-tile sloped segment starting on the right edge.
+            Line {
+                p0: Point { x: F_V_DIM, y: 0.0 },
+                p1: Point {
+                    x: F_V_DIM + 3.0,
+                    y: 11.0,
                 },
             },
         ];
