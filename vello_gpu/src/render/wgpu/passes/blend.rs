@@ -140,6 +140,16 @@ impl RendererContext<'_> {
         bindings: BlendPassBindings,
     ) {
         let texture_size = self.texture_size();
+        let instances = &mut self.scratch_buffers.blend_instances;
+        instances.clear();
+        GpuBlendInstance::for_each(blends, blend_strips, texture_size, |instance| {
+            instances.push(instance);
+        });
+        self.encode_blend_pass(bindings);
+    }
+
+    /// Encode the pass of the instances in `scratch_buffers.blend_instances`.
+    pub(crate) fn encode_blend_pass(&mut self, bindings: BlendPassBindings) {
         if !self
             .resources
             .blend_layer_bind_groups
@@ -164,24 +174,6 @@ impl RendererContext<'_> {
                 .insert(bindings, bind_group);
         }
         let blend_layer_bind_group = &self.resources.blend_layer_bind_groups[&bindings];
-
-        self.scratch_buffers.blend_instances.clear();
-
-        for blend in blends.iter() {
-            if let Some(range) = &blend.clip_strips {
-                self.scratch_buffers.blend_instances.extend(
-                    blend_strips[usize::try_from(range.start).unwrap()
-                        ..usize::try_from(range.end).unwrap()]
-                        .iter()
-                        .copied()
-                        .map(|strip| GpuBlendInstance::new(blend, Some(strip), texture_size)),
-                );
-            } else {
-                self.scratch_buffers
-                    .blend_instances
-                    .push(GpuBlendInstance::new(blend, None, texture_size));
-            }
-        }
 
         let instance_count = u32::try_from(self.scratch_buffers.blend_instances.len()).unwrap();
         let instance_buffer = self

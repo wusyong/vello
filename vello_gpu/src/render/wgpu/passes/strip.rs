@@ -447,17 +447,29 @@ impl RendererContext<'_> {
         if opaque_count == 0 && alpha_count == 0 {
             return;
         }
-        // Create bind groups for all external textures used by this pass.
-        for run in external_texture_runs {
-            self.external_texture_bind_group_for_textures(run.bindings);
-        }
-
         let strips_range =
             self.resources
                 .upload_strip_pair(self.encoder, opaque_strips, alpha_strips);
-        let opaque_count = opaque_count as u32;
-        let alpha_count = alpha_count as u32;
+        self.encode_strip_pass(
+            strips_range,
+            opaque_count as u32,
+            alpha_count as u32,
+            external_texture_runs,
+            target,
+            child_layer_texture,
+        );
+    }
 
+    /// Render the strips that are in `strips_range` of the arena already.
+    pub(crate) fn encode_strip_pass(
+        &mut self,
+        strips_range: Range<u64>,
+        opaque_count: u32,
+        alpha_count: u32,
+        external_texture_runs: &[ExternalTextureRun],
+        target: DrawPassTarget,
+        child_layer_texture: Option<LayerTextureId>,
+    ) {
         let color_load_op = if matches!(target, DrawPassTarget::Root(_)) {
             self.take_root_load_op()
         } else {
@@ -520,6 +532,11 @@ impl RendererContext<'_> {
             self.resources
                 .strip_layer_bind_groups
                 .insert(bind_group_key, bind_group);
+        }
+
+        // Create bind groups for all external textures used by this pass.
+        for run in external_texture_runs {
+            self.external_texture_bind_group_for_textures(run.bindings);
         }
 
         let resources = &*self.resources;

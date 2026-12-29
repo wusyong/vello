@@ -18,7 +18,7 @@ use crate::{
         Config,
         common::{DataTexture, DataTextureFormat, GpuEncodedPaint, ScratchTexture},
     },
-    schedule::Schedule,
+    schedule::IntermediateTextureRequirements,
     target::{BlendPassBindings, FilterPassBindings, LayerTextureId},
 };
 use crate::{RenderError, ResourceTexture};
@@ -470,9 +470,8 @@ impl GpuResources {
         &mut self,
         device: &Device,
         programs: &Programs,
-        schedule: &Schedule,
+        requirements: IntermediateTextureRequirements,
     ) {
-        let requirements = schedule.intermediate_texture_requirements();
         let texture_size = requirements.size;
         let current_size = self.texture_size;
         let allocations = requirements.allocations;

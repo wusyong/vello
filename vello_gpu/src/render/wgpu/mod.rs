@@ -442,8 +442,11 @@ impl Renderer {
             current_allocations,
             |id, image, region| texture_bindings.encode_paint(id, image, region, view.texture()),
         )?;
-        self.resources
-            .prepare_intermediate_textures(&self.device, &self.programs, &schedule);
+        self.resources.prepare_intermediate_textures(
+            &self.device,
+            &self.programs,
+            schedule.intermediate_texture_requirements(),
+        );
         // TODO: For the time being, we upload the entire alpha buffer as one big chunk. As a future
         // refinement, we could have a bounded alpha buffer, and break draws when the alpha
         // buffer fills.

@@ -4,6 +4,7 @@
 //! The filter pass.
 
 use crate::RenderError;
+use crate::copy::GpuCopyInstance;
 use crate::render::wgpu::passes::copy::encode_copy_pass;
 use crate::render::wgpu::passes::{Programs, RendererContext};
 use crate::render::wgpu::resources::GpuResources;
@@ -200,6 +201,19 @@ impl RendererContext<'_> {
         plan: &FilterPassPlan,
         bindings: FilterPassBindings,
     ) {
+        self.ensure_filter_bind_groups(bindings);
+        for phase in plan.phases() {
+            if let Some(copy_pass) = phase.copy_pass() {
+                self.encode_filter_copy(bindings, copy_pass);
+            }
+
+            for (step_index, instances) in phase.steps().enumerate() {
+                self.encode_filter_step(bindings, step_index, instances);
+            }
+        }
+    }
+
+    pub(crate) fn ensure_filter_bind_groups(&mut self, bindings: FilterPassBindings) {
         if !self
             .resources
             .filter_pair_bind_groups
@@ -233,37 +247,44 @@ impl RendererContext<'_> {
                 },
             );
         }
+    }
+
+    /// Encode the copies that begin a phase, with the bind groups there already.
+    pub(crate) fn encode_filter_copy(
+        &mut self,
+        bindings: FilterPassBindings,
+        copies: &[GpuCopyInstance],
+    ) {
+        encode_copy_pass(
+            self.device,
+            self.encoder,
+            &self.programs.copy.pipeline,
+            copies,
+            &self.resources.filter_pair_bind_groups[&bindings].copy_source,
+            self.resources.scratch_view(),
+            "Filter Copy Pass",
+        );
+    }
+
+    /// Encode a step of a phase, with the bind groups there already.
+    pub(crate) fn encode_filter_step(
+        &mut self,
+        bindings: FilterPassBindings,
+        step: usize,
+        instances: &[FilterInstanceData],
+    ) {
         let resources = &*self.resources;
-        let filter_pair_bind_groups = &resources.filter_pair_bind_groups[&bindings];
-
-        for phase in plan.phases() {
-            if let Some(copy_pass) = phase.copy_pass() {
-                encode_copy_pass(
-                    self.device,
-                    self.encoder,
-                    &self.programs.copy.pipeline,
-                    copy_pass,
-                    &filter_pair_bind_groups.copy_source,
-                    resources.scratch_view(),
-                    "Filter Copy Pass",
-                );
-            }
-
-            for (step_index, instances) in phase.steps().enumerate() {
-                let input = bindings.input(step_index);
-                let output = bindings.output(step_index);
-                encode_filter_pass(
-                    self.device,
-                    self.encoder,
-                    resources,
-                    &self.programs.filter.pipeline,
-                    instances,
-                    &filter_pair_bind_groups.inputs[input.texture_parity.get_parity()],
-                    &resources.filter_original_bind_group,
-                    output,
-                );
-            }
-        }
+        let input = bindings.input(step);
+        encode_filter_pass(
+            self.device,
+            self.encoder,
+            resources,
+            &self.programs.filter.pipeline,
+            instances,
+            &resources.filter_pair_bind_groups[&bindings].inputs[input.texture_parity.get_parity()],
+            &resources.filter_original_bind_group,
+            bindings.output(step),
+        );
     }
 }
 

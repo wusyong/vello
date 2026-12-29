@@ -6,7 +6,7 @@
 use crate::copy::GpuCopyInstance;
 use crate::schedule::round::BlendOp;
 use crate::target::TextureParity;
-use crate::util::{pack_opacity, pack_u16_pair};
+use crate::util::{RangedSlice, pack_opacity, pack_u16_pair};
 use bytemuck::{Pod, Zeroable};
 use vello_common::geometry::{RectU16, SizeU16};
 use vello_common::peniko::{Compose, Mix};
@@ -79,6 +79,26 @@ impl GpuBlendInstance {
                 blend.child_region.texture.target.texture_parity,
                 geometry.alpha_col_idx.is_some(),
             ),
+        }
+    }
+
+    /// Call `push` with the instances of a blend pass.
+    pub(crate) fn for_each(
+        blends: RangedSlice<'_, BlendOp>,
+        blend_strips: &[BlendStrip],
+        texture_size: SizeU16,
+        mut push: impl FnMut(Self),
+    ) {
+        for blend in blends.iter() {
+            if let Some(range) = &blend.clip_strips {
+                for strip in &blend_strips
+                    [usize::try_from(range.start).unwrap()..usize::try_from(range.end).unwrap()]
+                {
+                    push(Self::new(blend, Some(*strip), texture_size));
+                }
+            } else {
+                push(Self::new(blend, None, texture_size));
+            }
         }
     }
 
