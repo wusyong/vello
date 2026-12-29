@@ -125,6 +125,21 @@ fn glyphs_filled(ctx: &mut impl Renderer, enable_caching: bool) {
         .unwrap();
 }
 
+/// The two lines look the same: what a transform makes of a whole pixel may be a hair less.
+#[vello_test(width = 90, height = 60, glyph)]
+fn glyphs_a_hair_above_a_whole_pixel(ctx: &mut impl Renderer, enable_caching: bool) {
+    let font_size: f32 = 20_f32;
+    for y in [20.0, 50.0 - 1e-5] {
+        let (font, glyphs) = layout_glyphs_roboto("Hairline", font_size);
+        ctx.glyph_run(&font, REBECCA_PURPLE, Affine::translate((4.0 - 1e-5, y)))
+            .font_size(font_size)
+            .atlas_cache(enable_caching)
+            .hint(false)
+            .fill_glyphs(glyphs.into_iter())
+            .unwrap();
+    }
+}
+
 #[vello_test(width = 300, height = 70, glyph)]
 fn glyphs_filled_unhinted(ctx: &mut impl Renderer, enable_caching: bool) {
     let font_size: f32 = 50_f32;

@@ -203,6 +203,19 @@ fn quantize_subpixel(frac: f32) -> u8 {
     ((normalized * SUBPIXEL_BUCKETS as f32).round() as u8).min(SUBPIXEL_BUCKETS - 1)
 }
 
+/// Split a glyph's position along an axis into the whole pixel its atlas entry is placed from and
+/// the fraction of a pixel it is past that.
+///
+/// A position a hair below a whole pixel is at that pixel: what is laid out at one may come out of
+/// a transform like that.
+// machopo: such a glyph was a pixel too high, and up to a quarter of one too far left.
+#[inline]
+pub(crate) fn split_position(position: f64) -> (f64, f64) {
+    const HAIR: f64 = 1.0 / 64.0;
+    let whole = (position + HAIR).floor();
+    (whole, (position - whole).max(0.0))
+}
+
 /// Convert a quantized bucket index back to the fractional pixel offset it represents.
 #[inline]
 pub fn subpixel_offset(quantized: u8) -> f32 {
@@ -214,6 +227,16 @@ mod tests {
     use crate::color::palette::css::BLACK;
 
     use super::*;
+
+    #[test]
+    fn positions_a_hair_below_a_whole_pixel_are_at_it() {
+        assert_eq!(split_position(7.0), (7.0, 0.0));
+        assert_eq!(split_position(7.25), (7.0, 0.25));
+        assert_eq!(split_position(7.96875), (7.0, 0.96875));
+        assert_eq!(split_position(6.999_99), (7.0, 0.0));
+        assert_eq!(split_position(-0.000_01), (0.0, 0.0));
+        assert_eq!(split_position(-0.25), (-1.0, 0.75));
+    }
 
     #[test]
     fn test_quantize_subpixel() {

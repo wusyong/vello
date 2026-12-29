@@ -29,6 +29,7 @@ This release has an [MSRV][] of 1.89.
 - PNG bitmap glyphs being decoded on every draw, even when they were already in the glyph atlas.
 - Skip-ink decorations ignoring each glyph's `y` position, so they cut gaps for glyphs raised above the line and drew through glyphs lowered into it.
 - Glyphs that find the glyph atlas full being drawn as paths until other glyphs have been unused for long enough. `GlyphAtlas::maintain` now evicts the quarter of the glyphs that were unused for longest when a glyph found no space.
+- Cached outline glyphs a hair below a whole pixel being placed a pixel too high, and up to a quarter of one too far left.
 - Cached COLR glyphs at a fraction of a pixel having fainter edges than in the atlas, and at half a pixel depending on the GPU's rounding. They are now placed at whole pixels.
 - Rotated, skewed and stretched text drawn upright or at the wrong size, and color glyphs drawn cropped, when the glyph atlas held the same glyphs from a differently transformed run. ([#2155][] by [@AdrianEddy][])
 
