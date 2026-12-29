@@ -1,0 +1,83 @@
+# vello (machopo's fork)
+
+| | |
+| --- | --- |
+| Upstream | https://github.com/linebender/vello (fetched by URL; no remote) |
+| Fork | https://github.com/wusyong/vello (remote `origin`) |
+| Branch | `machopo`, from upstream's `main` at `b14c41d435` (2026-12-21); the fork's `main` is upstream's, untouched |
+| Version | 0.5.0 in `Cargo.toml` (`vello_cpu`, `vello_common`, `vello_gpu`; `glifo` 0.6.0): the unreleased changes since those |
+| License | Apache-2.0 OR MIT (`LICENSE-APACHE`, `LICENSE-MIT`) |
+| Used by | machopo's `crates/raster` (`vello_cpu` and `glifo`: tiles and canvases drawn from machopo's display lists; `vello_gpu`: the same tiles for the GPU) and `crates/viz` (`vello_common`: how a blur is planned; `vello_gpu`: playing the tiles a renderer recorded), as git dependencies pinned by `rev` |
+
+## Why a fork
+
+machopo follows upstream's main rather than its releases: the API machopo
+draws with is main's (the release before it registers images another way),
+main shares machopo's `skrifa`, and upstream keeps fixing what a browser
+runs into. A change machopo needs is made here as a commit that can go
+upstream as it is; it stays in the fork only until upstream has it, or,
+when upstream won't take it, with the reason in the table below.
+
+## Local modifications
+
+The commits on `machopo` after upstream's, each a patch in machopo's
+`patches/vello/` (`python3 scripts/ci.py patches vello` exports them;
+`python3 scripts/ci.py patches --check` checks that they give this branch):
+
+| Commit | What | Upstream |
+| --- | --- | --- |
+| Cull lines starting at the viewport right edge | In `vello_common/src/tile.rs`, cull `line_left_x >= tile_columns` (instead of `>`) and clamp the single-tile branch to `tile_columns - 1` (instead of `tile_columns + 1`) so lines starting at `x == viewport_width` cannot emit an out-of-bounds tile past `viewport_width` and underflow `clip.rs`'s `cur_strip_fill_area`. | To be sent |
+| vello_gpu: Pack filter data with a per-filter stride | A filter's parameters take only the room they need, which the next commit's larger ones build on. | Pull request 1765's first commit, open since 2026-07-24 |
+| sparse_strips: Add `ColorMatrix` filter | CSS's `grayscale()`, `invert()` and the like, in `vello_cpu` and `vello_gpu`. | Pull request 1765's second commit |
+| glifo: Skip the glyph atlas for rotated, skewed and stretched runs | Such a run drew the upright glyphs the atlas had. | Pull request 2155, open; its two commits as one, with three reference images made again on the newer main |
+| vello_gpu: Let callers configure how long glyphs stay in the atlas | `RenderSettings::with_glyph_cache_config`: with a render a tile, the 64 renders a glyph stays by default pass within a frame. | To be sent |
+| vello_gpu: Split encoding the wgpu passes from preparing them | Moves code only, for the next commit. | Fork only, with the next commit |
+| vello_gpu: Render in two processes | The `remote` module: a renderer process prepares tiles without a GPU, and the GPU process, which doesn't trust it, checks and draws them. | Fork only: only a browser has these two processes. To be offered once machopo has used it for some time |
+| glifo: Make room in the glyph atlas when it is full | A page with more glyphs than the atlas has room for (long Chinese and Japanese ones) drew the others as paths each time. | To be sent |
+| glifo: Place cached COLR glyphs at whole pixels | At half a pixel, which of two texels is drawn depended on the GPU; and the atlas had the glyph up to half a pixel off. 26 reference images made again. | To be sent |
+| glifo: Place cached glyphs a hair below a whole pixel at it | 99.99999, which a transform makes of 100, was drawn a pixel too high. Two reference images made again. | To be sent |
+| vello_gpu: Bound the gradient ramps of a batch by their size | A page whose gradients change every frame had more ramps than a batch takes, and nothing else was drawn. | Fork only, with the `remote` module |
+| Add README.machopo.md | This file. Always the last commit, and the only one that changes it, so that the others can go upstream as they are. | Fork only |
+
+A commit taken from a pull request keeps its author. When upstream merges
+it, or a later version of it, ours is dropped.
+
+Changes are marked with `machopo:` comments. A change meant for upstream
+keeps Vello's `rust-version` (1.89), checked with that toolchain before it
+is sent; the fork itself builds with machopo's pinned toolchain. Anything
+sent upstream is drafted first and reviewed before it goes out.
+
+## Tests
+
+```sh
+cargo test -p vello_common -p vello_cpu -p vello_gpu -p glifo   # in this checkout
+cargo test -p vello_tests
+```
+
+Upstream's snapshot tests (`vello_tests`) compare with images kept in Git
+LFS: they need `git lfs pull` first. They draw with the GPU too: compare
+with what plain upstream gives on the same one, as some fail on some GPUs
+(with Mesa's lavapipe, `VK_DRIVER_FILES` set to its file, those we know of
+pass). With `VELLO_REMOTE=1` they draw through `remote`'s two halves instead,
+which must give the same images: run them that way after changing `vello_gpu`,
+and after each update from upstream.
+
+`wgpu_remote`'s tests damage batches at random. After changing what the player
+reads, run more of them, with other numbers: `VELLO_REMOTE_ROUNDS=2500
+VELLO_REMOTE_SEED=<n>`.
+
+Then, in machopo, `cargo test -p raster` and the reftests and WPT of what
+the change touches.
+
+## Updating
+
+1. Fetch upstream by URL (`git fetch https://github.com/linebender/vello
+   main`) and rebase `machopo` onto the new upstream commit, fixing any
+   conflicts. Drop the commits upstream now has; keep this file's commit
+   last.
+2. Update the start and version above, and the table.
+3. Push `machopo` (`--force-with-lease`); first tag the old tip
+   (`machopo-<date>`) so that machopo's older pins can still be fetched.
+4. In machopo: `Cargo.toml`'s `rev`s and `third_party.toml`'s `upstream_rev`, then
+   `python3 scripts/ci.py patches vello`, in the same change; fix what the
+   new API breaks in `crates/raster`, and go through the tests above.
