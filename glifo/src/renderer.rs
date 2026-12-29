@@ -506,15 +506,7 @@ fn insert_and_render_colr(
 
     render_colr_to_atlas(glyph, context_color, recorder, atlas_slot, outline_cache);
 
-    render_from_atlas(
-        renderer,
-        paint,
-        atlas_slot,
-        outline_transform,
-        area,
-        quality_for_skew(&outline_transform),
-        None,
-    );
+    render_colr_glyph_from_atlas(renderer, paint, atlas_slot, outline_transform, area);
     CacheResult::CachedAndRendered
 }
 
@@ -568,8 +560,8 @@ fn render_bitmap_glyph_from_atlas(
 
 /// Render a COLR glyph from the atlas cache.
 ///
-/// This version accepts a pre-calculated fractional area to preserve
-/// sub-pixel accuracy during rendering, avoiding scaling artifacts.
+/// It is placed at the closest whole pixel, where each pixel shows one of the atlas.
+// machopo: at half a pixel, two of the atlas's are as close, and which is taken depends on the GPU.
 #[inline]
 fn render_colr_glyph_from_atlas(
     renderer: &mut impl GlyphRenderer,
@@ -578,6 +570,8 @@ fn render_colr_glyph_from_atlas(
     transform: Affine,
     area: Rect,
 ) {
+    let [a, b, c, d, tx, ty] = transform.as_coeffs();
+    let transform = Affine::new([a, b, c, d, tx.round(), ty.round()]);
     render_from_atlas(
         renderer,
         paint,

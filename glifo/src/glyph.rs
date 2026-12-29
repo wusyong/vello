@@ -1653,6 +1653,10 @@ fn calculate_colr_metrics<'a>(
     if !has_clip_box && colr_info.bbox.is_some() {
         scaled_bbox = scaled_bbox.inflate(2.0, 2.0);
     }
+    // Whole pixels away from the glyph's origin, what is kept in the atlas has the same pixels as the
+    // glyph has where it is drawn.
+    // machopo: the atlas had the glyph up to half a pixel off.
+    let scaled_bbox = scaled_bbox.expand();
 
     ColrMetrics {
         transform,
