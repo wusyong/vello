@@ -368,6 +368,56 @@ mod tests {
         assert_eq!(resources.glyph_prep_cache.hint_cache_config(), &config);
     }
 
+    #[cfg(feature = "text")]
+    #[test]
+    fn glyph_cache_config_decides_how_long_a_glyph_stays() {
+        use crate::{GlyphCacheConfig, RenderSettings, Scene};
+        use alloc::sync::Arc;
+        use glifo::Glyph;
+        use vello_common::kurbo::Affine;
+        use vello_common::peniko::{Blob, FontData, color::palette::css::BLACK};
+
+        const ROBOTO_FONT: &[u8] = include_bytes!("../../../../assets/roboto/Roboto-Regular.ttf");
+        let font = FontData::new(Blob::new(Arc::new(ROBOTO_FONT)), 0);
+        let default = GlyphCacheConfig::default();
+        let renders = 2 * (default.max_entry_age + default.eviction_frequency);
+        let longer = GlyphCacheConfig {
+            max_entry_age: 2 * renders,
+            ..default
+        };
+
+        let mut settings = RenderSettings::default().with_glyph_cache_config(longer);
+        let (_, mut configured) = super::ScenePreparer::new(&mut settings, &device_limits(4096));
+        // Kept when the resources are cleared.
+        configured.clear();
+        let (_, default) =
+            super::ScenePreparer::new(&mut RenderSettings::default(), &device_limits(4096));
+
+        for (mut resources, stays) in [(default, false), (configured, true)] {
+            let glyph = Glyph {
+                id: 36,
+                x: 0.0,
+                y: 0.0,
+            };
+            Scene::new(100, 100)
+                .glyph_run(
+                    &mut resources,
+                    &font,
+                    BLACK,
+                    Affine::translate((10.0, 50.0)),
+                )
+                .atlas_cache(true)
+                .fill_glyphs(core::iter::once(glyph))
+                .unwrap();
+            let glyph_resources = resources.glyph_resources.as_mut().unwrap();
+            assert_eq!(glyph_resources.glyph_atlas.len(), 1);
+            for _ in 0..renders {
+                glyph_resources.maintain(&mut resources.image_cache);
+            }
+            assert_eq!(!glyph_resources.glyph_atlas.is_empty(), stays);
+        }
+    }
+
     #[test]
     fn resource_texture_dimension_is_capped_at_4k() {
         assert_eq!(device_limits(16384).resource_texture_dimension_2d(), 4096);

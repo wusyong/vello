@@ -9,7 +9,7 @@ use crate::text::GlyphAtlasResources;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 #[cfg(feature = "text")]
-use glifo::{GlyphPrepCache, HintCacheConfig};
+use glifo::{GlyphCacheConfig, GlyphPrepCache, HintCacheConfig};
 use hashbrown::HashMap;
 use vello_common::encode::EncodedPaint;
 use vello_common::image_cache::ImageCache;
@@ -26,6 +26,9 @@ pub struct Resources {
     pub(crate) pixmap_images: PixmapImages,
     #[cfg(feature = "text")]
     pub(crate) glyph_prep_cache: GlyphPrepCache,
+    /// The configuration `glyph_resources` is created with.
+    #[cfg(feature = "text")]
+    pub(crate) glyph_cache_config: GlyphCacheConfig,
     #[cfg(feature = "text")]
     pub(crate) glyph_resources: Option<GlyphAtlasResources>,
 }
@@ -34,12 +37,15 @@ impl Resources {
     pub(crate) fn new(
         glyph_atlas_config: AtlasConfig,
         #[cfg(feature = "text")] hint_cache_config: HintCacheConfig,
+        #[cfg(feature = "text")] glyph_cache_config: GlyphCacheConfig,
     ) -> Self {
         Self {
             image_cache: ImageCache::new_with_config(glyph_atlas_config),
             pixmap_images: PixmapImages::default(),
             #[cfg(feature = "text")]
             glyph_prep_cache: GlyphPrepCache::with_hint_cache_config(hint_cache_config),
+            #[cfg(feature = "text")]
+            glyph_cache_config,
             // Will be initialized lazily.
             #[cfg(feature = "text")]
             glyph_resources: None,
@@ -52,6 +58,8 @@ impl Resources {
             *self.image_cache.atlas_manager().config(),
             #[cfg(feature = "text")]
             *self.glyph_prep_cache.hint_cache_config(),
+            #[cfg(feature = "text")]
+            self.glyph_cache_config.clone(),
         );
     }
 
@@ -222,6 +230,8 @@ mod tests {
             },
             #[cfg(feature = "text")]
             crate::HintCacheConfig::default(),
+            #[cfg(feature = "text")]
+            crate::GlyphCacheConfig::default(),
         )
     }
 

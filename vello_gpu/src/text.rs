@@ -57,11 +57,10 @@ impl Resources {
     fn ensure_glyph_resources(&mut self) {
         if self.glyph_resources.is_none() {
             let (atlas_width, atlas_height) = self.image_cache.atlas_manager().config().atlas_size;
-            // TODO: Use a config optionally provided by the user!
             self.glyph_resources = Some(GlyphAtlasResources::with_config(
                 atlas_width,
                 atlas_height,
-                GlyphCacheConfig::default(),
+                self.glyph_cache_config.clone(),
             ));
         }
     }

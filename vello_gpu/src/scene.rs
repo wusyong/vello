@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ops::Range;
 #[cfg(feature = "text")]
-use glifo::HintCacheConfig;
+use glifo::{GlyphCacheConfig, HintCacheConfig};
 use vello_common::blurred_rounded_rect::painted_rect;
 use vello_common::clip::{ClipRef, ClipShape};
 use vello_common::draw::{BlurredRoundedRectDraw, Clip, DrawShape, FillDraw, Layer, StrokeDraw};
@@ -115,6 +115,8 @@ pub struct RenderSettings {
     pub(crate) memory_settings: MemorySettings,
     #[cfg(feature = "text")]
     pub(crate) hint_cache_config: HintCacheConfig,
+    #[cfg(feature = "text")]
+    pub(crate) glyph_cache_config: GlyphCacheConfig,
     #[cfg(feature = "wgpu")]
     pub(crate) pipeline_cache: Option<wgpu::PipelineCache>,
 }
@@ -148,6 +150,18 @@ impl RenderSettings {
     #[must_use]
     pub fn with_hint_cache_config(mut self, config: HintCacheConfig) -> Self {
         self.hint_cache_config = config;
+        self
+    }
+
+    /// Sets how long glyphs stay in the glyph atlas, and how large they can be to be cached.
+    ///
+    /// The ages in [`GlyphCacheConfig`] count renders, not frames: a renderer that renders many
+    /// scenes a frame, such as one for each tile of a page, needs larger ones than the default.
+    // machopo: the age was the default's, whatever the renderer draws.
+    #[cfg(feature = "text")]
+    #[must_use]
+    pub fn with_glyph_cache_config(mut self, config: GlyphCacheConfig) -> Self {
+        self.glyph_cache_config = config;
         self
     }
 
@@ -246,6 +260,8 @@ impl Default for RenderSettings {
             memory_settings: MemorySettings::default(),
             #[cfg(feature = "text")]
             hint_cache_config: HintCacheConfig::default(),
+            #[cfg(feature = "text")]
+            glyph_cache_config: GlyphCacheConfig::default(),
             #[cfg(feature = "wgpu")]
             pipeline_cache: None,
         }
@@ -976,6 +992,7 @@ mod tests {
         let mut resources = Resources::new(
             vello_common::multi_atlas::AtlasConfig::default(),
             crate::HintCacheConfig::default(),
+            crate::GlyphCacheConfig::default(),
         );
         let mut triangle = BezPath::new();
         triangle.move_to((10.0, 10.0));
