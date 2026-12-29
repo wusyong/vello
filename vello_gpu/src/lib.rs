@@ -115,6 +115,7 @@ pub(crate) mod filter;
 mod gradient_cache;
 mod paint;
 mod rect;
+pub mod remote;
 mod render;
 mod resources;
 mod scene;
@@ -185,6 +186,13 @@ pub enum RenderError {
     /// A pixmap drawn by the scene doesn't fit into the image atlas.
     #[error("Pixmap doesn't fit into the image atlas: {0}")]
     PixmapAtlasAllocation(AtlasError),
+    /// With the scene, the [batch](remote::Recorder) would have more than its limits allow.
+    #[error("The scene doesn't fit into the batch")]
+    BatchTooLarge,
+    /// A [recorder](remote::Recorder) couldn't draw new glyphs into the atlas, which has blanks where
+    /// they should be.
+    #[error("Glyphs couldn't be drawn into the atlas: {0}")]
+    GlyphsNotDrawn(alloc::boxed::Box<Self>),
     /// An intermediate texture allocation failed.
     #[error(transparent)]
     IntermediateTexture(#[from] IntermediateTextureError),

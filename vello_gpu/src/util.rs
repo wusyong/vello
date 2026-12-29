@@ -132,6 +132,19 @@ impl Ranges {
     pub(crate) fn len(&self) -> usize {
         self.len
     }
+
+    /// All of `len` values.
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn whole(len: usize) -> Self {
+        let mut ranges = Self::default();
+        ranges.push(0..len);
+        ranges
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn of<'a, T>(&'a self, buffer: &'a [T]) -> RangedSlice<'a, T> {
+        RangedSlice::new(buffer, self)
+    }
 }
 
 impl Clear for Ranges {

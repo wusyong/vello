@@ -376,6 +376,30 @@ pub struct GpuRenderer {
     target_init: GpuTargetInit<'static>,
     offset: (i32, i32),
     gpu_test_guard: Option<std::sync::MutexGuard<'static, ()>>,
+    /// With `VELLO_REMOTE` set, what records and plays instead of `renderer`, for the renders it
+    /// can do.
+    remote: Option<(
+        vello_gpu::remote::Recorder,
+        vello_gpu::remote::PlayerPrograms,
+        vello_gpu::remote::Player,
+    )>,
+    remote_settings: GpuRenderSettings,
+}
+
+#[cfg(not(all(target_arch = "wasm32", feature = "webgl")))]
+fn remote_halves(
+    device: &wgpu::Device,
+    programs: &vello_gpu::remote::PlayerPrograms,
+    settings: &GpuRenderSettings,
+) -> (vello_gpu::remote::Recorder, vello_gpu::remote::Player) {
+    let side = u16::try_from(device.limits().max_texture_dimension_2d).unwrap_or(u16::MAX);
+    let limits = vello_gpu::remote::BatchLimits {
+        commands: u32::MAX,
+        bytes: usize::MAX,
+    };
+    let player = vello_gpu::remote::Player::new(programs, settings.clone(), limits);
+    let (recorder, _) = vello_gpu::remote::Recorder::new(settings.clone(), limits, side);
+    (recorder, player)
 }
 
 #[cfg(not(all(target_arch = "wasm32", feature = "webgl")))]
@@ -414,6 +438,12 @@ impl GpuRenderer {
         #[cfg(not(all(target_arch = "wasm32", feature = "webgl")))]
         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
+        let remote = std::env::var_os("VELLO_REMOTE").map(|_| {
+            let programs = vello_gpu::remote::PlayerPrograms::new(&device, texture.format(), None);
+            let (recorder, player) = remote_halves(&device, &programs, &settings);
+            (recorder, programs, player)
+        });
+        let remote_settings = settings.clone();
         // Create renderer and render the scene to the texture
         let (renderer, resources) = vello_gpu::Renderer::new_with(
             &device,
@@ -444,6 +474,8 @@ impl GpuRenderer {
             target_init: GpuTargetInit::Clear(ClearSettings::default()),
             offset: (0, 0),
             gpu_test_guard: None,
+            remote,
+            remote_settings,
         }
     }
 
@@ -560,6 +592,9 @@ impl Renderer for GpuRenderer {
             ..Default::default()
         });
         self.renderer.reset_and_shrink(&mut self.resources);
+        if let Some((recorder, programs, player)) = &mut self.remote {
+            (*recorder, *player) = remote_halves(&self.device, programs, &self.remote_settings);
+        }
     }
 
     fn set_target_init(&mut self, target_init: GpuTargetInit<'static>) {
@@ -595,6 +630,47 @@ impl Renderer for GpuRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Vello Render"),
             });
+        let clear = match self.target_init {
+            GpuTargetInit::Clear(ClearSettings::Viewport { color }) => Some(color),
+            _ => None,
+        };
+        if self.offset != (0, 0) || clear.is_none() || !self.wgpu_external_textures.is_empty() {
+            self.remote = None;
+        }
+        if let (Some((recorder, programs, player)), Some(clear)) = (&mut self.remote, clear) {
+            let mut words = Vec::new();
+            recorder
+                .record(
+                    &self.scene,
+                    &mut self.resources,
+                    0,
+                    vello_gpu::RenderSize {
+                        width: self.scene.width(),
+                        height: self.scene.height(),
+                    },
+                    clear,
+                    |id| {
+                        let texture = self.external_textures.get(&id)?.texture();
+                        Some((
+                            texture.width().try_into().ok()?,
+                            texture.height().try_into().ok()?,
+                        ))
+                    },
+                )
+                .unwrap();
+            recorder.finish(&mut words);
+            player
+                .play(
+                    programs,
+                    &mut encoder,
+                    &words,
+                    std::slice::from_ref(&self.texture_view),
+                    &texture_bindings,
+                )
+                .unwrap();
+            self.queue.submit([encoder.finish()]);
+            return;
+        }
         let mut options = vello_gpu::RenderOptions::default();
         options.target_init = self.target_init;
         options.offset = self.offset;

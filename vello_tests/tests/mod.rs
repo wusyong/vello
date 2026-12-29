@@ -64,6 +64,8 @@ mod wgpu_external_texture;
 #[cfg(not(target_arch = "wasm32"))]
 mod wgpu_probe;
 #[cfg(not(target_arch = "wasm32"))]
+mod wgpu_remote;
+#[cfg(not(target_arch = "wasm32"))]
 mod wgpu_resource_texture;
 #[cfg(not(target_arch = "wasm32"))]
 mod wgpu_texture_target;

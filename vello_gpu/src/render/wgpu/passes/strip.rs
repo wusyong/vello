@@ -354,7 +354,7 @@ impl Programs {
 impl GpuResources {
     /// Uploads two strip slices (opaque then alpha) into the frame arena and
     /// returns the byte range of the uploaded data.
-    fn upload_strip_pair(
+    pub(crate) fn upload_strip_pair(
         &mut self,
         encoder: &mut CommandEncoder,
         opaque_strips: &[GpuStrip],

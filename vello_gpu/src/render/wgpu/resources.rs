@@ -3,6 +3,8 @@
 
 //! Creation and growth of the renderer's GPU resources.
 
+mod remote;
+
 use crate::draw::EXTERNAL_TEXTURE_SLOT_COUNT;
 use crate::render::wgpu::passes::Programs;
 use crate::render::wgpu::passes::filter::{
@@ -57,7 +59,7 @@ impl UploadStagingBelt {
         }
     }
 
-    fn prepare(&mut self, device: &Device) {
+    pub(crate) fn prepare(&mut self, device: &Device) {
         let max_buffer_size = device.limits().max_buffer_size;
         if self.frame_allocated > self.capacity && self.capacity < max_buffer_size {
             self.capacity = (self.frame_allocated * 2).min(max_buffer_size);

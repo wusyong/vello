@@ -11,10 +11,10 @@ only break in edge cases, and some of them are also only related to conversions 
 
 mod atlas;
 mod bindings;
-mod passes;
+pub(crate) mod passes;
 #[cfg(feature = "probe")]
 mod probe;
-mod resources;
+pub(crate) mod resources;
 
 pub use bindings::{TextureBinding, TextureBindings};
 #[cfg(feature = "probe")]

@@ -113,7 +113,6 @@ impl GradientRampCache {
     }
 
     /// Get the packed luts.
-    #[cfg(feature = "wgpu")]
     pub(crate) fn luts(&self) -> &[u8] {
         &self.luts
     }

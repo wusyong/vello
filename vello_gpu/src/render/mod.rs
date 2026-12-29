@@ -12,7 +12,7 @@ pub(crate) mod common;
 #[cfg(feature = "webgl")]
 mod webgl;
 #[cfg(feature = "wgpu")]
-mod wgpu;
+pub(crate) mod wgpu;
 
 pub use common::{ClearSettings, Config, GpuStrip, RenderSize, TargetInit};
 

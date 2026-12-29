@@ -460,6 +460,13 @@ impl ExternalTextureBindings {
         texture_sources: [None; EXTERNAL_TEXTURE_SLOT_COUNT],
     };
 
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn new(
+        texture_sources: [Option<TextureSourceId>; EXTERNAL_TEXTURE_SLOT_COUNT],
+    ) -> Self {
+        Self { texture_sources }
+    }
+
     /// Return the existing slot for `texture_source`, or insert it into the first empty slot.
     /// Returns `None` when the slot is occupied by another texture.
     #[inline]

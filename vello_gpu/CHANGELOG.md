@@ -19,6 +19,7 @@ This release has an [MSRV][] of 1.89.
 - The WebGL renderer can draw to an `OffscreenCanvas`, including in Web Workers. `WebGlRenderer::new`, `new_with`, `begin` and `begin_with` accept any `WebGlCanvas`, which is implemented for `HtmlCanvasElement` and `OffscreenCanvas`, and `WebGlRenderer::begin_with_precompiled` accepts shaders that `compileVelloShaders` compiled on either canvas.
 - Support for `FilterPrimitive::ColorMatrix`, behind the `filter_color_matrix` feature (enabled by default through `all_shader_features`). ([#1765][] by [@AdrianEddy][], [@waywardmonkeys][])
 - `RenderSettings::with_glyph_cache_config` and a re-export of `GlyphCacheConfig`, which set how many renders an unused glyph stays in the glyph atlas, and how large a cached glyph can be.
+- The `remote` module, which renders in two processes: a `Recorder` prepares scenes without a GPU and writes their passes as words, and a `Player` with a GPU checks the words and executes the passes.
 
 ### Changed
 
