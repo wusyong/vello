@@ -10,6 +10,7 @@ use crate::render::webgl::passes::{
 };
 use crate::render::webgl::resources::{WebGlResources, create_external_sampler};
 use crate::render::webgl::{WebGlError, WebGlOperation, WebGlShaderInterfaceOperation};
+use crate::strip_blend::StripBlend;
 use crate::util::RangedSlice;
 use crate::{
     GpuStrip, RenderError,
@@ -227,9 +228,14 @@ impl WebGlRendererContext<'_> {
                     .get(i + 1)
                     .map_or(count, |next| i32::try_from(next.strips_start).unwrap());
                 self.bind_external_textures(&run.bindings)?;
+                let [source, target, source_alpha, target_alpha] = run.blend.factors();
+                self.gl
+                    .blend_func_separate(source, target, source_alpha, target_alpha);
                 self.draw_strip_range(first_instance + start, end - start);
             }
             self.bind_external_textures(&ExternalTextureBindings::EMPTY)?;
+            let [source, target, _, _] = StripBlend::SrcOver.factors();
+            self.gl.blend_func(source, target);
         }
 
         self.set_strip_attrib_offset(0);

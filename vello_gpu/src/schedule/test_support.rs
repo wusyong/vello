@@ -7,7 +7,7 @@ use super::{Backend, IntermediateTextureAllocations, Schedule, ScheduleStorage};
 use crate::paint::PaintResolver;
 use crate::schedule::round::DrawPass;
 use crate::target::RootTarget;
-use crate::{Layer, RenderError, Scene};
+use crate::{ClearSettings, Layer, RenderError, Scene, TargetInit};
 use alloc::vec;
 use alloc::vec::Vec;
 use vello_common::draw::{Clip, FillDraw};
@@ -74,6 +74,8 @@ impl SceneCase {
         let schedule = Schedule::try_new(
             &mut storage,
             &self.scene,
+            self.scene
+                .isolates_root(TargetInit::Clear(ClearSettings::default())),
             root_target,
             self.visible_scene_area,
             use_depth_buffer,
@@ -103,6 +105,8 @@ impl SceneCase {
         Schedule::try_new(
             storage,
             &self.scene,
+            self.scene
+                .isolates_root(TargetInit::Clear(ClearSettings::default())),
             root_target,
             self.visible_scene_area,
             use_depth_buffer,

@@ -7,7 +7,7 @@ use super::paint::{
     GpuEncodedPaint, encode_atlas_image_paint, encode_blurred_rounded_rect_paint,
     encode_gradient_paint,
 };
-use super::{DeviceLimits, ScratchBuffers};
+use super::{DeviceLimits, ScratchBuffers, TargetInit};
 use crate::{
     LayersConfig, RenderError, RenderSettings, Resources,
     gradient_cache::GradientRampCache,
@@ -95,6 +95,7 @@ impl ScenePreparer {
         scene: &Scene,
         image_cache: &ImageCache,
         pixmap_images: Option<&PixmapImages>,
+        target_init: TargetInit<'_>,
         root_output_target: RootTarget,
         visible_scene_area: Option<RectU16>,
         use_depth_buffer: bool,
@@ -116,6 +117,7 @@ impl ScenePreparer {
             scene,
             image_cache,
             pixmap_images,
+            target_init,
             root_output_target,
             visible_scene_area,
             use_depth_buffer,
@@ -184,15 +186,17 @@ impl ScenePreparer {
         scene: &Scene,
         image_cache: &ImageCache,
         pixmap_images: Option<&PixmapImages>,
+        target_init: TargetInit<'_>,
         root_output_target: RootTarget,
         visible_scene_area: Option<RectU16>,
         use_depth_buffer: bool,
         current_texture_size: SizeU16,
         current_allocations: IntermediateTextureAllocations,
     ) -> Result<Schedule, RenderError> {
+        let isolates_root = scene.isolates_root(target_init);
         let required_texture_size = self
             .layers_config
-            .required_intermediate_texture_size(&scene.recorder)?;
+            .required_intermediate_texture_size(&scene.recorder, isolates_root)?;
         // We currently only grow and never shrink textures, so max it with whatever
         // we had in the previous run.
         let texture_size = current_texture_size.max(required_texture_size);
@@ -206,6 +210,7 @@ impl ScenePreparer {
         Schedule::try_new(
             &mut self.schedule_storage,
             scene,
+            isolates_root,
             root_output_target,
             visible_scene_area,
             use_depth_buffer,

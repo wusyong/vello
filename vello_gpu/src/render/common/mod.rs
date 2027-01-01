@@ -173,6 +173,7 @@ impl LayersConfig {
     pub(crate) fn required_intermediate_texture_size(
         self,
         recorder: &CommandRecorder<RecordedDraw>,
+        isolates_root: bool,
     ) -> Result<SizeU16, IntermediateTextureError> {
         let min_size = self.min_texture_size;
         let max_size = self.max_texture_size;
@@ -208,10 +209,10 @@ impl LayersConfig {
             .unwrap_or(SizeU16::ZERO)
             .max(filter_size);
 
-        // If we are blending into the root we will render the whole root into an
+        // If the root is isolated we will render the whole root into an
         // layer texture. Since we don't track the bbox of root draw commands, we need
         // to reserve space for the full size of the scene.
-        if recorder.root_is_blend_target {
+        if isolates_root {
             layer_size = layer_size.max(recorder.scene_size);
         }
 
@@ -498,7 +499,7 @@ mod tests {
         };
 
         assert!(matches!(
-            config.required_intermediate_texture_size(&recorder),
+            config.required_intermediate_texture_size(&recorder, false),
             Err(IntermediateTextureError::TooLarge {
                 width: 513,
                 height: 10,
@@ -521,7 +522,7 @@ mod tests {
 
         let padding = u32::from(crate::filter::FILTER_ATLAS_PADDING) * 2;
         let error = config
-            .required_intermediate_texture_size(&recorder)
+            .required_intermediate_texture_size(&recorder, false)
             .unwrap_err();
 
         match error {

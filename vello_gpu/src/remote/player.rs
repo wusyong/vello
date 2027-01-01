@@ -24,6 +24,7 @@ use crate::render::wgpu::passes::strip::StripTargetKind;
 use crate::render::wgpu::passes::{Programs, RendererContext};
 use crate::render::wgpu::resources::GpuResources;
 use crate::schedule::{IntermediateTextureAllocations, IntermediateTextureRequirements};
+use crate::strip_blend::StripBlend;
 use crate::target::{
     BlendPassBindings, DrawPassTarget, FilterPassBindings, LayerTextureId, RootTarget,
     TextureParity,
@@ -725,7 +726,7 @@ fn external_texture_run(
     reader: &mut Reader<'_>,
     atlas: Option<AtlasId>,
 ) -> Result<ExternalTextureRun, PlayError> {
-    let [strips_start, kind, low, high] = reader.array::<u32, 4>()?;
+    let [strips_start, kind, low, high, blend] = reader.array::<u32, 5>()?;
     let source = match kind & 0xff {
         0 => None,
         1 => {
@@ -766,6 +767,7 @@ fn external_texture_run(
     };
     Ok(ExternalTextureRun {
         bindings: ExternalTextureBindings::new([source]),
+        blend: StripBlend::from_u32(blend).ok_or(PlayError::Unknown("blend mode"))?,
         strips_start: strips_start as usize,
     })
 }
