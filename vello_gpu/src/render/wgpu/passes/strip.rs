@@ -8,6 +8,7 @@ use crate::render::wgpu::RenderTargetConfig;
 use crate::render::wgpu::bindings::TextureBinding;
 use crate::render::wgpu::passes::{Programs, RendererContext};
 use crate::render::wgpu::resources::GpuResources;
+use crate::strip_blend::StripBlend;
 use crate::util::RangedSlice;
 use crate::{
     GpuStrip,
@@ -15,7 +16,7 @@ use crate::{
     target::{DrawPassTarget, LayerTextureId, RootTarget},
 };
 use alloc::vec;
-use core::{fmt::Debug, num::NonZeroU64, ops::Range};
+use core::{cell::OnceCell, fmt::Debug, num::NonZeroU64, ops::Range};
 use hashbrown::hash_map::Entry;
 use wgpu::{
     BindGroup, BindGroupLayout, BlendState, Buffer, ColorTargetState, ColorWrites, CommandEncoder,
@@ -40,6 +41,82 @@ pub(crate) struct StripPipelines {
     pub(crate) depth_alpha: RenderPipeline,
     /// Root opaque-strip pipeline.
     pub(crate) opaque: RenderPipeline,
+    /// machopo: the alpha-blended pipelines above with other blend modes, made when first drawn
+    /// with: few scenes have one, and none has them all.
+    blended: [[OnceCell<RenderPipeline>; StripBlend::COUNT]; 3],
+    /// What those are made of.
+    parts: StripPipelineParts,
+}
+
+/// Which alpha-blended pipeline a pass draws with.
+#[derive(Debug, Clone, Copy)]
+enum AlphaPipeline {
+    Intermediate,
+    Root,
+    RootWithDepth,
+}
+
+/// What every strip pipeline shares.
+#[derive(Debug)]
+struct StripPipelineParts {
+    shader: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    root_format: wgpu::TextureFormat,
+    cache: Option<wgpu::PipelineCache>,
+}
+
+impl StripPipelineParts {
+    fn pipeline(
+        &self,
+        device: &Device,
+        label: &str,
+        format: wgpu::TextureFormat,
+        blend: Option<BlendState>,
+        depth_stencil: Option<wgpu::DepthStencilState>,
+    ) -> RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&self.layout),
+            vertex: wgpu::VertexState {
+                module: &self.shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<GpuStrip>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &GpuStrip::vertex_attributes(),
+                })],
+                compilation_options: PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &self.shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: self.cache.as_ref(),
+        })
+    }
+}
+
+fn depth_stencil(depth_write_enabled: bool) -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: wgpu::TextureFormat::Depth24Plus,
+        depth_write_enabled: Some(depth_write_enabled),
+        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
+    }
 }
 
 impl StripPipelines {
@@ -150,52 +227,14 @@ impl StripPipelines {
                 immediate_size: 0,
             });
 
-        let depth_format = wgpu::TextureFormat::Depth24Plus;
-
-        let strip_vertex_state = wgpu::VertexBufferLayout {
-            array_stride: size_of::<GpuStrip>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &GpuStrip::vertex_attributes(),
+        let parts = StripPipelineParts {
+            shader: strip_shader,
+            layout: strip_pipeline_layout,
+            root_format: render_target_config.format,
+            cache: pipeline_cache.cloned(),
         };
-
-        let create_strip_pipeline =
-            |label, format, blend, depth_stencil: Option<wgpu::DepthStencilState>| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&strip_pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &strip_shader,
-                        entry_point: Some("vs_main"),
-                        buffers: &[Some(strip_vertex_state.clone())],
-                        compilation_options: PipelineCompilationOptions::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &strip_shader,
-                        entry_point: Some("fs_main"),
-                        targets: &[Some(ColorTargetState {
-                            format,
-                            blend,
-                            write_mask: ColorWrites::ALL,
-                        })],
-                        compilation_options: PipelineCompilationOptions::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleStrip,
-                        ..Default::default()
-                    },
-                    depth_stencil,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: pipeline_cache,
-                })
-            };
-
-        let depth_stencil = |depth_write_enabled| wgpu::DepthStencilState {
-            format: depth_format,
-            depth_write_enabled: Some(depth_write_enabled),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
+        let create_strip_pipeline = |label, format, blend, depth_stencil| {
+            parts.pipeline(device, label, format, blend, depth_stencil)
         };
 
         let intermediate_strip_pipeline = create_strip_pipeline(
@@ -234,7 +273,41 @@ impl StripPipelines {
             alpha: alpha_strip_pipeline,
             depth_alpha: depth_alpha_strip_pipeline,
             opaque: opaque_strip_pipeline,
+            blended: Default::default(),
+            parts,
         }
+    }
+
+    /// The pipeline that draws `kind` with `blend`.
+    fn alpha_blended(
+        &self,
+        device: &Device,
+        kind: AlphaPipeline,
+        blend: StripBlend,
+    ) -> &RenderPipeline {
+        let (source_over, format, depth) = match kind {
+            AlphaPipeline::Intermediate => {
+                (&self.intermediate, wgpu::TextureFormat::Rgba8Unorm, None)
+            }
+            AlphaPipeline::Root => (&self.alpha, self.parts.root_format, None),
+            AlphaPipeline::RootWithDepth => (
+                &self.depth_alpha,
+                self.parts.root_format,
+                Some(depth_stencil(false)),
+            ),
+        };
+        if blend == StripBlend::SrcOver {
+            return source_over;
+        }
+        self.blended[kind as usize][blend as usize].get_or_init(|| {
+            self.parts.pipeline(
+                device,
+                "Strip Blended Pipeline",
+                format,
+                Some(blend.state()),
+                depth,
+            )
+        })
     }
 }
 
@@ -571,7 +644,13 @@ impl RendererContext<'_> {
         render_pass.set_bind_group(3, &resources.gradient_texture.texture().bind_group, &[]);
         render_pass.set_vertex_buffer(0, resources.strips_arena.buffer.slice(strips_range.clone()));
 
-        let draw_strip_runs = |render_pass: &mut wgpu::RenderPass<'_>, first_instance, count| {
+        let device = self.device;
+        let strip_pipelines = &self.programs.strip;
+        // `kind` is the alpha pass's.
+        let draw_strip_runs = |render_pass: &mut wgpu::RenderPass<'_>,
+                               first_instance,
+                               count,
+                               kind: Option<AlphaPipeline>| {
             if external_texture_runs.is_empty() {
                 render_pass.set_bind_group(1, &resources.empty_external_texture_bind_group, &[]);
                 render_pass.draw(0..4, first_instance..first_instance + count);
@@ -582,12 +661,20 @@ impl RendererContext<'_> {
             // Each run is drawn with different external texture bindings. Runs go from
             // `run.strips_start` to the next run's `strips_start`; the last run goes to the end of
             // the strips buffer.
+            let mut drawn_with = StripBlend::SrcOver;
             for (i, run) in external_texture_runs.iter().enumerate() {
                 let external_texture_bind_group = self
                     .external_texture_bind_groups
                     .get(&run.bindings)
                     .unwrap();
                 render_pass.set_bind_group(1, external_texture_bind_group, &[]);
+                if let Some(kind) = kind
+                    && drawn_with != run.blend
+                {
+                    drawn_with = run.blend;
+                    render_pass
+                        .set_pipeline(strip_pipelines.alpha_blended(device, kind, run.blend));
+                }
                 let start = u32::try_from(run.strips_start).unwrap();
                 let end = external_texture_runs
                     .get(i + 1)
@@ -603,23 +690,27 @@ impl RendererContext<'_> {
                 "opaque strips require the final view depth attachment"
             );
             render_pass.set_pipeline(&self.programs.strip.opaque);
-            draw_strip_runs(&mut render_pass, 0, opaque_count);
+            draw_strip_runs(&mut render_pass, 0, opaque_count, None);
         }
 
         if alpha_count > 0 {
             // Alpha pass
-            if matches!(target, DrawPassTarget::Root(RootTarget::UserSurface)) {
-                let pipeline = if enable_opaque {
-                    &self.programs.strip.depth_alpha
+            let kind = if matches!(target, DrawPassTarget::Root(RootTarget::UserSurface)) {
+                if enable_opaque {
+                    AlphaPipeline::RootWithDepth
                 } else {
-                    &self.programs.strip.alpha
-                };
-                render_pass.set_pipeline(pipeline);
+                    AlphaPipeline::Root
+                }
             } else {
-                render_pass.set_pipeline(&self.programs.strip.intermediate);
-            }
+                AlphaPipeline::Intermediate
+            };
+            render_pass.set_pipeline(strip_pipelines.alpha_blended(
+                device,
+                kind,
+                StripBlend::SrcOver,
+            ));
 
-            draw_strip_runs(&mut render_pass, opaque_count, alpha_count);
+            draw_strip_runs(&mut render_pass, opaque_count, alpha_count, Some(kind));
         }
     }
 }

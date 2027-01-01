@@ -765,11 +765,13 @@ fn remote_player_refuses_what_is_wrong() {
     let gpu = Gpu::new();
     let batch = || Batch::default().strips();
     // A draw of both strips with one run of them.
-    let run = |run: [u32; 4]| {
+    let blended_run = |run: [u32; 4], blend: u32| {
         let mut words = vec![DRAW, NONE, NONE, 1, 0, 2];
         words.extend(run);
+        words.push(blend);
         words
     };
+    let run = |run| blended_run(run, 0);
     let atlas_scene = |pages, page, passes: &[u32]| {
         let side = pair(ATLAS_SIDE, ATLAS_SIDE);
         let layer = pair(LAYER_SIDE, LAYER_SIDE);
@@ -807,6 +809,16 @@ fn remote_player_refuses_what_is_wrong() {
             Ok(()),
         ),
         ("a texture", batch().scene(&run([0, 2, texture, 0])), Ok(())),
+        (
+            "the last blend mode",
+            batch().scene(&blended_run([0, 0, 0, 0], 8)),
+            Ok(()),
+        ),
+        (
+            "a blend mode there isn't",
+            batch().scene(&blended_run([0, 0, 0, 0], 9)),
+            Err(Unknown("blend mode")),
+        ),
         (
             "an atlas page",
             atlas_scene(2, 1, &run([0, 1, 0, 0])),
@@ -1067,13 +1079,13 @@ fn remote_player_refuses_what_is_wrong() {
         (
             "runs out of order",
             batch().scene(&[
-                DRAW, NONE, NONE, 3, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0,
+                DRAW, NONE, NONE, 3, 0, 2, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0,
             ]),
             wrong("a run of strips"),
         ),
         (
             "a run past the strips",
-            batch().scene(&[DRAW, NONE, NONE, 2, 0, 2, 0, 0, 0, 0, 3, 0, 0, 0]),
+            batch().scene(&[DRAW, NONE, NONE, 2, 0, 2, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0]),
             wrong("a run of strips"),
         ),
         (

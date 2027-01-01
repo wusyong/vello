@@ -9,7 +9,8 @@ use crate::paint::{
     TextureSourceId,
 };
 use crate::rect::{RectPart, split_rect};
-use crate::scene::{RecordedDraw, RecordedPath};
+use crate::scene::{RecordedDraw, RecordedPath, RecordedRect};
+use crate::strip_blend::StripBlend;
 use crate::target::{DrawTarget, LayerTextureRegion};
 use crate::util::{Ranges, VecExt, pack_opacity, pack_u16_pair};
 use alloc::vec::Vec;
@@ -40,11 +41,13 @@ impl Draw {
         strips: &mut Vec<GpuStrip>,
         mut gpu_strip: GpuStrip,
         texture_source: Option<TextureSourceId>,
+        blend: StripBlend,
     ) {
         if let Some(slot) = assign_external_texture_slot(
             &mut self.external_texture_runs,
             self.strip_ranges.len(),
             texture_source,
+            blend,
         ) {
             gpu_strip.paint_and_rect_flag |= u32::from(slot) << EXTERNAL_TEXTURE_SLOT_SHIFT;
         }
@@ -74,6 +77,7 @@ impl OpaqueDraw {
             &mut self.external_texture_runs,
             self.strips.len(),
             texture_source,
+            StripBlend::SrcOver,
         ) {
             strip.paint_and_rect_flag |= u32::from(slot) << EXTERNAL_TEXTURE_SLOT_SHIFT;
         }
@@ -148,10 +152,17 @@ impl<'a, T: DrawTarget> DrawBuilder<'a, T> {
         strip_storage: &StripStorage,
         paint_resolver: PaintResolver<'_>,
     ) {
-        match draw {
-            RecordedDraw::Path(path) => self.push_path(path, strip_storage, paint_resolver),
-            RecordedDraw::Rect(rect) => {
-                self.push_rect(&rect.rect, &rect.paint, paint_resolver);
+        let (RecordedDraw::Path(RecordedPath { blend, .. })
+        | RecordedDraw::Rect(RecordedRect { blend, .. })) = draw;
+        // machopo: some modes are blended in two steps, each over all of the draw.
+        for blend in [Some(*blend), blend.then()].into_iter().flatten() {
+            match draw {
+                RecordedDraw::Path(path) => {
+                    self.push_path(path, blend, strip_storage, paint_resolver);
+                }
+                RecordedDraw::Rect(rect) => {
+                    self.push_rect(&rect.rect, &rect.paint, blend, paint_resolver);
+                }
             }
         }
     }
@@ -168,16 +179,19 @@ impl<'a, T: DrawTarget> DrawBuilder<'a, T> {
     fn push_path(
         &mut self,
         path: &RecordedPath,
+        blend: StripBlend,
         strip_storage: &StripStorage,
         paint_resolver: PaintResolver<'_>,
     ) {
         let strips = &strip_storage.strips[path.strips.clone()];
 
         let paint = paint_resolver.pack(&path.paint);
+        // machopo: only source-over hides what is below.
+        let opaque = paint.opaque && blend == StripBlend::SrcOver;
         // Note: This will also advance the depth index for layer root draws even though
         // those _currently_ never use the depth buffer, but it's better to keep the
         // condition simple, and it's not incorrect to do so.
-        let depth_index = self.state.depth_counter.next(paint.opaque);
+        let depth_index = self.state.depth_counter.next(opaque);
         let tile_bounds = self.state.target_bbox.to_tile_bounds();
         let geometry_shift = self.state.target.geometry_shift();
 
@@ -202,7 +216,7 @@ impl<'a, T: DrawTarget> DrawBuilder<'a, T> {
 
                 builder
                     .draw
-                    .push(builder.strips, strip, paint.texture_source);
+                    .push(builder.strips, strip, paint.texture_source, blend);
             },
             |builder, segment| {
                 let shifted = segment.shift(geometry_shift);
@@ -216,16 +230,22 @@ impl<'a, T: DrawTarget> DrawBuilder<'a, T> {
                     depth_index,
                 );
 
-                if !paint.opaque || !builder.push_opaque(strip, paint.texture_source) {
+                if !opaque || !builder.push_opaque(strip, paint.texture_source) {
                     builder
                         .draw
-                        .push(builder.strips, strip, paint.texture_source);
+                        .push(builder.strips, strip, paint.texture_source, blend);
                 }
             },
         );
     }
 
-    fn push_rect(&mut self, rect: &Rect, paint: &PaintHandle, paint_resolver: PaintResolver<'_>) {
+    fn push_rect(
+        &mut self,
+        rect: &Rect,
+        paint: &PaintHandle,
+        blend: StripBlend,
+        paint_resolver: PaintResolver<'_>,
+    ) {
         // Recordings might contain geometry that exceeds the actual layer
         // bounding box. This can happen when a clip path is associated with the layer.
         // Recordings will not cull those for us, so we need to do this manually here.
@@ -237,7 +257,8 @@ impl<'a, T: DrawTarget> DrawBuilder<'a, T> {
         }
 
         let paint = paint_resolver.pack(paint);
-        let depth_index = self.state.depth_counter.next(paint.opaque);
+        let opaque = paint.opaque && blend == StripBlend::SrcOver;
+        let depth_index = self.state.depth_counter.next(opaque);
 
         let split = split_rect(&clipped_rect);
 
@@ -261,8 +282,9 @@ impl<'a, T: DrawTarget> DrawBuilder<'a, T> {
                 depth_index,
             );
 
-            if !(paint.opaque && part.frac == 0 && self.push_opaque(strip, paint.texture_source)) {
-                self.draw.push(self.strips, strip, paint.texture_source);
+            if !(opaque && part.frac == 0 && self.push_opaque(strip, paint.texture_source)) {
+                self.draw
+                    .push(self.strips, strip, paint.texture_source, blend);
             }
         }
     }
@@ -327,6 +349,7 @@ impl<'a, T: DrawTarget> DrawBuilder<'a, T> {
                     depth_index,
                 ),
                 None,
+                StripBlend::SrcOver,
             );
         }
     }
@@ -345,7 +368,8 @@ impl<'a, T: DrawTarget> DrawBuilder<'a, T> {
         let shifted = segment.shift(self.state.target.geometry_shift());
         let strip = GpuStrip::from_fill_segment(shifted, col_idx, payload, paint, depth_index);
 
-        self.draw.push(self.strips, strip, None);
+        self.draw
+            .push(self.strips, strip, None, StripBlend::SrcOver);
     }
 }
 
@@ -495,11 +519,13 @@ impl ExternalTextureBindings {
     }
 }
 
-/// Specifies a run of strips that can be drawn with the same external texture bindings.
+/// Specifies a run of strips that can be drawn with the same external texture bindings and blend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExternalTextureRun {
     /// External textures bound for the run.
     pub(crate) bindings: ExternalTextureBindings,
+    /// How the run is blended with what is there.
+    pub(crate) blend: StripBlend,
     /// Start index of the strip range for this run. The end is implicitly the start of the next
     /// run, or, for the last run, the total number of strips in the pass.
     pub(crate) strips_start: usize,
@@ -509,7 +535,25 @@ fn assign_external_texture_slot(
     runs: &mut Vec<ExternalTextureRun>,
     strips_len: usize,
     texture_source: Option<TextureSourceId>,
+    blend: StripBlend,
 ) -> Option<u8> {
+    // machopo: another blend mode begins a run too, and the strips before the first run, if any,
+    // get one.
+    let runs_begin = runs.is_empty();
+    if blend != runs.last().map_or(StripBlend::SrcOver, |run| run.blend) {
+        let mut push = |blend, strips_start| {
+            runs.push(ExternalTextureRun {
+                bindings: ExternalTextureBindings::EMPTY,
+                blend,
+                strips_start,
+            });
+        };
+        if runs_begin && strips_len > 0 {
+            push(StripBlend::SrcOver, 0);
+        }
+        push(blend, strips_len);
+    }
+
     let texture_source = texture_source?;
 
     if let Some(slot) = runs
@@ -524,6 +568,7 @@ fn assign_external_texture_slot(
     let strips_start = if runs.is_empty() { 0 } else { strips_len };
     runs.push(ExternalTextureRun {
         bindings,
+        blend,
         strips_start,
     });
 
@@ -591,7 +636,8 @@ mod tests {
     use crate::render::common::paint::{
         GpuEncodedImage, GpuEncodedPaint, encode_native_image_paint,
     };
-    use crate::scene::{RecordedDraw, RecordedRect};
+    use crate::scene::{RecordedDraw, RecordedPath, RecordedRect};
+    use crate::strip_blend::StripBlend;
     use crate::target::{
         DrawTarget, LayerTextureId, LayerTextureRegion, RootTarget, TextureParity, TextureRegion,
     };
@@ -610,6 +656,7 @@ mod tests {
     };
     use vello_common::peniko::color::palette::css::BLUE;
     use vello_common::peniko::{Extend, ImageQuality, ImageSampler};
+    use vello_common::strip::Strip;
     use vello_common::strip_generator::StripStorage;
     use vello_common::util::Clear;
 
@@ -617,6 +664,7 @@ mod tests {
         buffers: DrawBuffers,
         state: DrawState<T>,
         strip_storage: StripStorage,
+        blend: StripBlend,
     }
 
     impl<T: DrawTarget> DrawCase<T> {
@@ -625,6 +673,7 @@ mod tests {
                 buffers: DrawBuffers::default(),
                 state: DrawState::new(target, bbox, true),
                 strip_storage: StripStorage::default(),
+                blend: StripBlend::SrcOver,
             }
         }
 
@@ -635,7 +684,11 @@ mod tests {
             paint: PaintHandle,
             paint_resolver: PaintResolver<'_>,
         ) {
-            let recorded = RecordedDraw::Rect(RecordedRect { rect, paint });
+            let recorded = RecordedDraw::Rect(RecordedRect {
+                rect,
+                paint,
+                blend: self.blend,
+            });
             DrawBuilder::new(draw, &mut self.buffers, &mut self.state).push_draw(
                 &recorded,
                 &self.strip_storage,
@@ -816,6 +869,87 @@ mod tests {
                 ([Some(external_source(texture_a))], 4),
             ]
         );
+    }
+
+    /// Another blend mode begins a run, the strips before the first have one of their own, what
+    /// isn't drawn source-over isn't opaque, and what multiplies is drawn twice.
+    #[test]
+    fn a_blend_mode_begins_a_run() {
+        let mut case = DrawCase::new(RootTarget::UserSurface, RectU16::new(0, 0, 64, 8));
+        let mut draw = Draw::default();
+        for (index, (alpha, blend)) in [
+            (0.5, StripBlend::SrcOver),
+            (1.0, StripBlend::Plus),
+            (0.5, StripBlend::Plus),
+            (1.0, StripBlend::SrcOver),
+            (0.5, StripBlend::SrcOver),
+            (1.0, StripBlend::DestOut),
+            (1.0, StripBlend::Multiply),
+            (1.0, StripBlend::Multiply),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            case.blend = blend;
+            case.rect(
+                &mut draw,
+                rect(index as f64 * 8.0),
+                solid(alpha),
+                no_paints(),
+            );
+        }
+
+        let runs: Vec<_> = draw
+            .external_texture_runs
+            .iter()
+            .map(|run| (run.strips_start, run.blend))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                (0, StripBlend::SrcOver),
+                (1, StripBlend::Plus),
+                (3, StripBlend::SrcOver),
+                (4, StripBlend::DestOut),
+                (5, StripBlend::Multiply),
+                (6, StripBlend::DestOver),
+                (7, StripBlend::Multiply),
+                (8, StripBlend::DestOver),
+            ]
+        );
+        assert_eq!(strip_xs(&case.buffers.opaque), [24]);
+        // What is blended after the opaque one is over it, and what is before under it.
+        let depths: Vec<_> = case.buffers.strips.iter().map(|s| s.depth_index).collect();
+        assert_eq!(depths, [0, 0, 0, 1, 1, 1, 1, 1, 1]);
+    }
+
+    /// The inside of a path is opaque only if it is drawn source-over.
+    #[test]
+    fn a_blended_path_has_no_opaque_inside() {
+        let mut case = DrawCase::new(RootTarget::UserSurface, RectU16::new(0, 0, 32, 4));
+        // Edges at 0 and 16, and what is between them.
+        case.strip_storage.strips = alloc::vec![
+            Strip::new(0, 0, 0, false),
+            Strip::new(16, 0, 16, true),
+            Strip::sentinel(0, 32),
+        ];
+        let mut draw = Draw::default();
+        for blend in [StripBlend::SrcOver, StripBlend::Plus] {
+            let path = RecordedDraw::Path(RecordedPath {
+                strips: 0..3,
+                paint: solid(1.0),
+                blend,
+            });
+            DrawBuilder::new(&mut draw, &mut case.buffers, &mut case.state).push_draw(
+                &path,
+                &case.strip_storage,
+                no_paints(),
+            );
+        }
+
+        assert_eq!(strip_xs(&case.buffers.opaque), [4]);
+        let xs: Vec<_> = case.buffers.strips.iter().map(|strip| strip.x).collect();
+        assert_eq!(xs, [0, 16, 0, 4, 16]);
     }
 
     #[test]

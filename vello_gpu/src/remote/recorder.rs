@@ -23,7 +23,9 @@ use crate::target::{
     RootTarget,
 };
 use crate::util::RangedSlice;
-use crate::{GpuStrip, RenderError, RenderSettings, RenderSize, Resources, Scene};
+use crate::{
+    ClearSettings, GpuStrip, RenderError, RenderSettings, RenderSize, Resources, Scene, TargetInit,
+};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::convert::Infallible;
@@ -263,6 +265,7 @@ impl Recorder {
                     RenderSize { width, height },
                     &dummy,
                     None,
+                    TargetInit::SrcOver,
                     RootTarget::AtlasLayer,
                     &texture_size,
                 );
@@ -310,6 +313,7 @@ impl Recorder {
             size,
             &resources.image_cache,
             Some(&resources.pixmap_images),
+            TargetInit::Clear(ClearSettings::Viewport { color: clear }),
             RootTarget::UserSurface,
             &texture_size,
         );
@@ -368,6 +372,7 @@ impl Recorder {
         size: RenderSize,
         image_cache: &ImageCache,
         pixmap_images: Option<&PixmapImages>,
+        target_init: TargetInit<'_>,
         root: RootTarget,
         texture_size: &impl Fn(TextureId) -> Option<(u16, u16)>,
     ) -> Result<(), RenderError> {
@@ -376,6 +381,7 @@ impl Recorder {
             scene,
             image_cache,
             pixmap_images,
+            target_init,
             root,
             RectU16::visible_scene_bounds(
                 scene.recorder.scene_size,
@@ -517,7 +523,8 @@ impl Backend for PassWriter<'_> {
                     (kind, id as u32, (id >> 32) as u32)
                 }
             };
-            self.words.extend([len(run.strips_start), kind, low, high]);
+            self.words
+                .extend([len(run.strips_start), kind, low, high, run.blend as u32]);
         }
         let Bases { alphas, paints, .. } = self.bases;
         for strips in strips.slices() {

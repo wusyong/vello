@@ -431,6 +431,7 @@ impl Renderer {
             scene,
             image_cache,
             pixmap_images,
+            target_init,
             root_output_target,
             RectU16::visible_scene_bounds(
                 scene.recorder.scene_size,

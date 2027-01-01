@@ -34,6 +34,9 @@ use vello_common::strip_generator::{GenerationMode, StripGenerator, StripStorage
 use vello_common::util::{RectExt, into_fast_path_rect, strip_bbox};
 use vello_common::viewport::ViewportState;
 
+use crate::render::{ClearSettings, TargetInit};
+use crate::strip_blend::StripBlend;
+
 /// Default tolerance for curve flattening
 pub(crate) const DEFAULT_TOLERANCE: f64 = 0.1;
 
@@ -53,6 +56,8 @@ pub(crate) struct RecordedPath {
     pub(crate) strips: Range<usize>,
     /// Paint applied to the path.
     pub(crate) paint: PaintHandle,
+    /// How the path is blended with what is there.
+    pub(crate) blend: StripBlend,
 }
 
 /// Recorded rectangle and its paint.
@@ -62,15 +67,21 @@ pub(crate) struct RecordedRect {
     pub(crate) rect: Rect,
     /// Paint applied to the rectangle.
     pub(crate) paint: PaintHandle,
+    /// How the rectangle is blended with what is there.
+    pub(crate) blend: StripBlend,
 }
 
 impl RecordedDraw {
-    fn new_path(strips: Range<usize>, paint: PaintHandle) -> Self {
-        Self::Path(RecordedPath { strips, paint })
+    fn new_path(strips: Range<usize>, paint: PaintHandle, blend: StripBlend) -> Self {
+        Self::Path(RecordedPath {
+            strips,
+            paint,
+            blend,
+        })
     }
 
-    fn new_rect(rect: Rect, paint: PaintHandle) -> Self {
-        Self::Rect(RecordedRect { rect, paint })
+    fn new_rect(rect: Rect, paint: PaintHandle, blend: StripBlend) -> Self {
+        Self::Rect(RecordedRect { rect, paint, blend })
     }
 }
 
@@ -285,6 +296,10 @@ pub struct Scene {
     pub(crate) strip_storage: RefCell<StripStorage>,
     /// The command recorder.
     pub(crate) recorder: CommandRecorder<RecordedDraw>,
+    /// How the draw being recorded is blended with what is there.
+    strip_blend: StripBlend,
+    /// Whether a draw outside of all layers was recorded with another blend than source-over.
+    blends_strips_with_root: bool,
     /// SIMD level used for strip generation.
     level: Level,
 }
@@ -308,6 +323,8 @@ impl Scene {
             encoded_paints: vec![],
             strip_storage: RefCell::new(StripStorage::new(GenerationMode::Append)),
             recorder: CommandRecorder::new(width, height),
+            strip_blend: StripBlend::default(),
+            blends_strips_with_root: false,
             level,
         }
     }
@@ -531,8 +548,10 @@ impl Scene {
 
         self.with_optional_blend_layer(paint.blend_mode, |ctx| {
             if let Some(bounds) = ctx.fast_rect_bounds(rect, transform, aliasing_threshold) {
-                ctx.recorder
-                    .push_draw(RecordedDraw::new_rect(bounds, encoded), &[]);
+                ctx.recorder.push_draw(
+                    RecordedDraw::new_rect(bounds, encoded, ctx.strip_blend),
+                    &[],
+                );
 
                 return;
             }
@@ -578,7 +597,7 @@ impl Scene {
             return;
         }
 
-        let draw = RecordedDraw::new_path(strips.clone(), paint);
+        let draw = RecordedDraw::new_path(strips.clone(), paint, self.strip_blend);
         let strip_storage = self.strip_storage.borrow();
         self.recorder.push_draw(draw, &strip_storage.strips[strips]);
     }
@@ -639,8 +658,10 @@ impl Scene {
             let inflated_rect = painted_rect(shape.rect, shape.std_dev);
 
             if let Some(bounds) = ctx.fast_rect_bounds(&inflated_rect, transform, None) {
-                ctx.recorder
-                    .push_draw(RecordedDraw::new_rect(bounds, encoded), &[]);
+                ctx.recorder.push_draw(
+                    RecordedDraw::new_rect(bounds, encoded, ctx.strip_blend),
+                    &[],
+                );
                 return;
             }
 
@@ -768,11 +789,32 @@ impl Scene {
             !blend_mode.is_destructive(),
             "destructive blend modes are currently not supported"
         );
+        // machopo: these need no layer.
+        if let Some(blend) = StripBlend::of(blend_mode) {
+            self.blends_strips_with_root |= !self.recorder.has_layers();
+            self.strip_blend = blend;
+            let result = f(self);
+            self.strip_blend = StripBlend::default();
+            return result;
+        }
         let layer = Layer::default().with_blend_mode(blend_mode);
         self.push_layer(layer, Affine::IDENTITY);
         let result = f(self);
         self.pop_layer();
         result
+    }
+
+    /// Whether what is drawn outside of all layers is drawn in a layer of its own, to be put on the
+    /// target after: a draw is only blended with the other draws, not with what `target_init` has
+    /// there.
+    pub(crate) fn isolates_root(&self, target_init: TargetInit<'_>) -> bool {
+        // machopo: a target that begins transparent is such a layer itself, unless a blend pass has
+        // to read it.
+        let is_transparent = matches!(
+            target_init,
+            TargetInit::Clear(ClearSettings::Viewport { color }) if color.components[3] == 0.0
+        );
+        self.recorder.root_is_blend_target || (self.blends_strips_with_root && !is_transparent)
     }
 
     /// Reset scene to default values.
@@ -785,6 +827,7 @@ impl Scene {
         self.encoded_paints.clear();
 
         self.recorder.reset(self.width, self.height);
+        self.blends_strips_with_root = false;
     }
 
     /// Reset the scene according to `options`.
@@ -867,6 +910,8 @@ mod tests {
     use super::{FillDraw, Layer, RecordedDraw, ResetOptions, Scene};
     #[cfg(all(feature = "text", feature = "full_image_support"))]
     use crate::resources::Resources;
+    use crate::strip_blend::StripBlend;
+    use crate::{ClearSettings, TargetInit};
     #[cfg(all(feature = "text", feature = "full_image_support"))]
     use alloc::sync::Arc;
     #[cfg(all(feature = "text", feature = "full_image_support"))]
@@ -874,9 +919,11 @@ mod tests {
     use vello_common::TextureId;
     use vello_common::geometry::RectU16;
     use vello_common::kurbo::{Affine, BezPath, Rect};
-    use vello_common::paint::{Image, ImageSource, PaintHandle, PremulColor, TextureRegion};
-    use vello_common::peniko::ImageSampler;
+    use vello_common::paint::{
+        Image, ImageSource, PaintHandle, PaintRef, PremulColor, TextureRegion,
+    };
     use vello_common::peniko::color::palette::css::{BLACK, BLUE};
+    use vello_common::peniko::{BlendMode, Compose, ImageSampler, Mix};
     #[cfg(all(feature = "text", feature = "full_image_support"))]
     use vello_common::peniko::{Blob, FontData};
     use vello_common::record::Drawable;
@@ -901,11 +948,53 @@ mod tests {
         scene.pop_layer();
     }
 
+    /// A draw that the GPU blends itself has the root isolated from what the target begins with, if
+    /// that is anything; one in a layer doesn't, and neither does what was there before a reset.
+    #[test]
+    fn a_blended_draw_isolates_the_root() {
+        let clear = |color| TargetInit::Clear(ClearSettings::Viewport { color });
+        let transparent = clear(BLUE.with_alpha(0.0));
+        let others = [
+            clear(BLUE.with_alpha(0.1)),
+            TargetInit::SrcOver,
+            TargetInit::Clear(ClearSettings::Rects {
+                color: BLUE.with_alpha(0.0),
+                rects: &[],
+            }),
+        ];
+        let draw = |scene: &mut Scene, compose| {
+            let paint = PaintRef::from(BLUE).with_blend_mode(BlendMode::new(Mix::Normal, compose));
+            scene.fill(FillDraw::new(Rect::new(0.0, 0.0, 5.0, 5.0), paint));
+        };
+        let mut scene = Scene::new(10, 10);
+
+        draw(&mut scene, Compose::SrcOver);
+        scene.push_layer(Layer::default(), Affine::IDENTITY);
+        draw(&mut scene, Compose::Plus);
+        scene.pop_layer();
+        assert!(others.iter().all(|&init| !scene.isolates_root(init)));
+
+        draw(&mut scene, Compose::Plus);
+        assert!(others.iter().all(|&init| scene.isolates_root(init)));
+        assert!(!scene.isolates_root(transparent));
+        assert!(!scene.recorder.root_is_blend_target);
+
+        scene.reset();
+        assert!(others.iter().all(|&init| !scene.isolates_root(init)));
+
+        // One that needs a blend pass has the root read, whatever it begins with.
+        let darken = BlendMode::new(Mix::Darken, Compose::SrcOver);
+        let paint = PaintRef::from(BLUE).with_blend_mode(darken);
+        scene.fill(FillDraw::new(Rect::new(0.0, 0.0, 5.0, 5.0), paint));
+        assert!(scene.isolates_root(transparent));
+    }
+
     #[test]
     fn recorded_rect_bbox_rounds_fractional_outward() {
         let draw = RecordedDraw::new_rect(
             Rect::new(0.0, 0.0, 4.5, 4.5),
             PaintHandle::Solid(PremulColor::from_alpha_color(BLUE)),
+            StripBlend::default(),
         );
 
         assert_eq!(draw.bbox(&[]), Some(RectU16::new(0, 0, 8, 8)));

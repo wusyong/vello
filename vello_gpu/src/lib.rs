@@ -120,6 +120,7 @@ mod render;
 mod resources;
 mod scene;
 mod schedule;
+mod strip_blend;
 mod target;
 #[cfg(feature = "text")]
 mod text;

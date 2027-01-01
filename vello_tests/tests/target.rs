@@ -5,9 +5,10 @@
 
 use crate::renderer::{Layer, Renderer};
 use vello_common::color::AlphaColor;
-use vello_common::color::palette::css::{BLUE, LIME};
+use vello_common::color::palette::css::{BLUE, LIME, ORANGE};
 use vello_common::draw::FillDraw;
 use vello_common::kurbo::{Affine, Rect, Shape};
+use vello_common::paint::PaintRef;
 use vello_common::peniko::{BlendMode, Compose, Mix};
 use vello_dev_macros::vello_test;
 use vello_gpu::{ClearSettings, RectU16, TargetInit};
@@ -43,6 +44,37 @@ fn draw_destructive_root_blend(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
+/// Draws that blend by themselves, each partly over the one before and partly over the target.
+/// No two add up to more than all: how much of the sum an edge then has isn't the same everywhere.
+fn draw_blended_on_root(ctx: &mut impl Renderer) {
+    for (index, (mix, compose)) in [
+        (Mix::Normal, Compose::Plus),
+        (Mix::Normal, Compose::DestOver),
+        (Mix::Normal, Compose::DestOut),
+        (Mix::Normal, Compose::SrcAtop),
+        (Mix::Normal, Compose::Xor),
+        (Mix::Screen, Compose::SrcOver),
+        (Mix::Multiply, Compose::SrcOver),
+        (Mix::Exclusion, Compose::SrcOver),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = 2.0 + (index % 4) as f64 * 24.0;
+        let y = 10.0 + (index / 4) as f64 * 44.0;
+        ctx.fill(FillDraw::new(
+            Rect::new(x, y, x + 14.0, y + 24.0),
+            LIME.with_alpha(0.5),
+        ));
+        let blended =
+            PaintRef::from(ORANGE.with_alpha(0.4)).with_blend_mode(BlendMode::new(mix, compose));
+        ctx.fill(FillDraw::new(
+            Rect::new(x + 6.5, y + 8.5, x + 21.5, y + 32.5),
+            blended,
+        ));
+    }
+}
+
 #[vello_test]
 fn clear_area_viewport_uses_requested_color(ctx: &mut impl Renderer) {
     prepare_clear_test(ctx);
@@ -75,6 +107,22 @@ fn clear_background_isolates_root_blend(ctx: &mut impl Renderer) {
     prepare_clear_test(ctx);
     ctx.set_target_init(TargetInit::Clear(ClearSettings::Viewport { color: BLUE }));
     draw_destructive_root_blend(ctx);
+}
+
+#[vello_test]
+fn clear_background_isolates_blended_draws(ctx: &mut impl Renderer) {
+    prepare_clear_test(ctx);
+    ctx.set_target_init(TargetInit::Clear(ClearSettings::Viewport { color: BLUE }));
+    draw_blended_on_root(ctx);
+}
+
+#[vello_test(skip_webgl)]
+fn src_over_isolates_blended_draws(ctx: &mut impl Renderer) {
+    ctx.fill(FillDraw::new(Rect::new(0.0, 0.0, 100.0, 100.0), BLUE));
+    prepare_clear_test(ctx);
+
+    ctx.set_target_init(TargetInit::SrcOver);
+    draw_blended_on_root(ctx);
 }
 
 #[vello_test(skip_webgl)]

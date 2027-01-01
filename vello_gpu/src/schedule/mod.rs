@@ -167,6 +167,7 @@ impl Schedule {
     pub(crate) fn try_new(
         storage: &mut ScheduleStorage,
         scene: &Scene,
+        isolates_root: bool,
         root_output_target: RootTarget,
         visible_scene_area: Option<RectU16>,
         use_depth_buffer: bool,
@@ -182,6 +183,7 @@ impl Schedule {
 
         let scheduler = Scheduler::new(
             &scene.recorder,
+            isolates_root,
             scene_bbox,
             &strip_storage,
             root_output_target,
@@ -269,6 +271,8 @@ impl IntermediateTextureRequirements {
 struct Scheduler<'a, 'p> {
     /// Recorded scene graph and draws being scheduled.
     recorder: &'a CommandRecorder<RecordedDraw>,
+    /// Whether the root is rendered into a layer first.
+    isolates_root: bool,
     /// Tile-aligned bounds of the scene that are visible in the root target, if any.
     scene_bbox: Option<RectU16>,
     /// Strip data referenced by recorded path draws and clips.
@@ -291,6 +295,7 @@ impl<'a, 'p> Scheduler<'a, 'p> {
     /// Create a scheduler.
     fn new(
         recorder: &'a CommandRecorder<RecordedDraw>,
+        isolates_root: bool,
         scene_bbox: Option<RectU16>,
         strip_storage: &'a StripStorage,
         root_render_target: RootTarget,
@@ -301,6 +306,7 @@ impl<'a, 'p> Scheduler<'a, 'p> {
     ) -> Self {
         Self {
             recorder,
+            isolates_root,
             scene_bbox,
             strip_storage,
             root_render_target,
@@ -351,7 +357,7 @@ impl<'a, 'p> Scheduler<'a, 'p> {
             self.use_depth_buffer,
         );
 
-        if self.recorder.root_is_blend_target {
+        if self.isolates_root {
             // If the layer is a target of a non-default blending operation, we need to be able to
             // sample from it. However, this is not possible if we render directly into the
             // user-provided view. Therefore, we need to simulate a layer push, do all the rendering
@@ -386,7 +392,7 @@ impl<'a, 'p> Scheduler<'a, 'p> {
                 let child = self.schedule_child_layer(cmd, state.draw_state.target_bbox, rounds)?;
 
                 // Finally, we also schedule the layer sampling operation. It's guaranteed to be
-                // a simple layer, since we know for sure that the root isn't a blend target.
+                // a simple layer, since we know for sure that the root isn't isolated.
                 if let Some(child) = child {
                     self.compose_simple_layer(child.props, child.layer, &mut state, rounds);
                 }
@@ -568,7 +574,7 @@ impl<'a, 'p> Scheduler<'a, 'p> {
 
     /// Select the texture group for a recorded layer depth.
     fn layer_texture_parity(&self, layer_depth: usize) -> TextureParity {
-        TextureParity::from_parity(layer_depth + usize::from(self.recorder.root_is_blend_target))
+        TextureParity::from_parity(layer_depth + usize::from(self.isolates_root))
     }
 
     /// Append a recorded draw range to the next compatible draw pass for the target.
