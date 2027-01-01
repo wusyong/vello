@@ -115,7 +115,12 @@ impl Recorder {
         };
         let layers = &mut settings.memory_settings.layers_config;
         layers.max_textures.get_or_insert(MAX_LAYER_TEXTURES);
-        let (scene_preparer, resources) = ScenePreparer::new(&mut settings, &device_limits);
+        let (mut scene_preparer, resources) = ScenePreparer::new(&mut settings, &device_limits);
+        // All of the ramps are part of a batch that has a new one: with colors that change all the
+        // time, every batch has as many as are retained.
+        scene_preparer.gradient_cache = scene_preparer
+            .gradient_cache
+            .with_retained_size(limits.bytes / 16);
         let recorder = Self {
             texture_size: scene_preparer.layers_config.min_texture_size,
             scene_preparer,
@@ -290,6 +295,7 @@ impl Recorder {
 
         let mark = recording.batch.mark();
         let textures = (recording.texture_size, recording.allocations);
+        let ramps = recording.scene_preparer.gradient_cache.mark();
         recording.batch.commands += 1;
         recording
             .batch
@@ -314,6 +320,7 @@ impl Recorder {
             // Nothing of this scene: what came before it is in the atlas now.
             recording.batch.truncate(mark);
             (recording.texture_size, recording.allocations) = textures;
+            recording.scene_preparer.gradient_cache.take_back(ramps);
         }
 
         #[cfg(feature = "text")]

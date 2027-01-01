@@ -26,6 +26,9 @@ pub(crate) struct GradientRampCache {
     has_changed: bool,
     /// Maximum number of gradient cache entries to retain.
     retained_count: u32,
+    /// Maximum size in bytes of the packed luts to retain.
+    // machopo: there was only the count, which is what the largest texture has room for.
+    retained_size: usize,
     /// SIMD level used for gradient LUT generation.
     level: Level,
     /// Scratch space for maintaining the cache.
@@ -62,9 +65,17 @@ impl GradientRampCache {
             luts: Vec::new(),
             has_changed: false,
             retained_count,
+            retained_size: usize::MAX,
             level,
             scratch: ScratchSpace::default(),
         }
+    }
+
+    /// Retain no more than `size` bytes of packed luts, however many entries they are: they are
+    /// uploaded together whenever one is new.
+    pub(crate) fn with_retained_size(mut self, size: usize) -> Self {
+        self.retained_size = size;
+        self
     }
 
     /// Get or generate a gradient ramp, returning its offset in the packed luts.
@@ -99,12 +110,56 @@ impl GradientRampCache {
             .cache
             .len()
             .saturating_sub(self.retained_count as usize);
-        self.evict(entries_to_remove_count);
+        self.evict(entries_to_remove_count.max(self.count_past_size()));
+    }
+
+    /// How many of the least recently used entries are to go for the packed luts to be within the
+    /// retained size: for them to be within half of it once they are past it, so that gradients
+    /// that change all the time don't have some go every time.
+    fn count_past_size(&self) -> usize {
+        if self.luts.len() <= self.retained_size {
+            return 0;
+        }
+        let mut entries: Vec<_> = self
+            .cache
+            .values()
+            .map(|(ramp, last_used)| (*last_used, (ramp.width * BYTES_PER_TEXEL) as usize))
+            .collect();
+        entries.sort_unstable();
+        let mut left = self.luts.len();
+        entries
+            .iter()
+            .take_while(|(_, size)| {
+                let goes = left > self.retained_size / 2;
+                left -= size;
+                goes
+            })
+            .count()
+    }
+
+    /// What [`take_back`](Self::take_back) goes back to.
+    pub(crate) fn mark(&self) -> GradientMark {
+        GradientMark {
+            luts: self.luts.len(),
+            has_changed: self.has_changed,
+        }
+    }
+
+    /// Remove the ramps created after `mark`, since which there was no maintenance: nothing that
+    /// was drawn with them is to be rendered.
+    pub(crate) fn take_back(&mut self, mark: GradientMark) {
+        if self.luts.len() == mark.luts {
+            return;
+        }
+        self.luts.truncate(mark.luts);
+        self.cache
+            .retain(|_, (ramp, _)| ((ramp.lut_start * BYTES_PER_TEXEL) as usize) < mark.luts);
+        self.has_changed = mark.has_changed;
     }
 
     /// Remove all entries and free the memory of the packed luts.
     pub(crate) fn clear(&mut self) {
-        *self = Self::new(self.retained_count, self.level);
+        *self = Self::new(self.retained_count, self.level).with_retained_size(self.retained_size);
     }
 
     /// Get the size of the packed luts.
@@ -264,6 +319,13 @@ fn reuse_vec<T, U>(mut v: Vec<T>) -> Vec<U> {
     v.into_iter().map(|_x| unreachable!()).collect()
 }
 
+/// Where a [`GradientRampCache`] was before a scene.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GradientMark {
+    luts: usize,
+    has_changed: bool,
+}
+
 /// Cached gradient ramp data with metadata.
 #[derive(Debug, Clone)]
 pub(crate) struct CachedRamp {
@@ -401,6 +463,93 @@ mod tests {
 
         // Should trigger eviction since we're over the limit
         assert_eq!(cache.cache.len(), 5);
+    }
+
+    #[test]
+    fn test_eviction_over_size() {
+        // From 1, so that all have a lut as large.
+        let gradients: Vec<_> = (1..=9).map(|i| create_gradient(i as f32 / 10.0)).collect();
+        let mut one = GradientRampCache::new(100, Level::baseline());
+        insert_entry(&mut one, gradients[0].clone());
+        let size = one.luts_size();
+
+        let mut cache = GradientRampCache::new(100, Level::baseline()).with_retained_size(8 * size);
+        for gradient in &gradients[..8] {
+            insert_entry(&mut cache, gradient.clone());
+        }
+        cache.mark_synced();
+        cache.maintain();
+        assert_eq!(cache.cache.len(), 8);
+        assert!(!cache.has_changed());
+
+        // The first was used after the others: half of what is retained stays, the newest.
+        insert_entry(&mut cache, gradients[0].clone());
+        insert_entry(&mut cache, gradients[8].clone());
+        cache.maintain();
+        assert!(cache.has_changed());
+        assert_eq!(cache.luts_size(), 4 * size);
+        for (i, gradient) in gradients.iter().enumerate() {
+            let gradient = create_encoded_gradient(gradient.clone());
+            let stays = [0, 6, 7, 8].contains(&i);
+            assert_eq!(cache.cache.contains_key(&gradient.cache_key), stays, "{i}");
+        }
+
+        // None is as small.
+        cache = cache.with_retained_size(1);
+        cache.maintain();
+        assert!(cache.is_empty() && cache.cache.is_empty());
+
+        // Clearing it changes nothing of that.
+        cache.clear();
+        insert_entry(&mut cache, gradients[0].clone());
+        cache.maintain();
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn test_eviction_over_size_counts_the_oldest() {
+        let mut cache = GradientRampCache::new(100, Level::baseline());
+        // Of two stops, whose lut is half as large as those of three.
+        let mut gradient = create_gradient(0.5);
+        gradient.stops.0.remove(1);
+        insert_entry(&mut cache, gradient);
+        let small = cache.luts_size();
+        for i in 1..=3 {
+            insert_entry(&mut cache, create_gradient(i as f32 / 10.0));
+        }
+        let large = (cache.luts_size() - small) / 3;
+        assert_eq!(small * 2, large);
+
+        // That the small one goes leaves it to two of the large to.
+        let size = cache.luts_size() - 1;
+        cache = cache.with_retained_size(size);
+        cache.maintain();
+        assert_eq!(cache.luts_size(), large);
+    }
+
+    #[test]
+    fn test_take_back() {
+        let mut cache = GradientRampCache::new(5, Level::baseline());
+        insert_entries(&mut cache, 2);
+        cache.mark_synced();
+        let (luts, mark) = (cache.luts().to_vec(), cache.mark());
+        insert_entries(&mut cache, 2);
+        cache.take_back(mark);
+        assert!(!cache.has_changed());
+
+        insert_entry(&mut cache, create_gradient(0.7));
+        assert!(cache.has_changed());
+        cache.take_back(mark);
+        assert!(!cache.has_changed());
+        assert_eq!((cache.luts(), cache.cache.len()), (&luts[..], 2));
+
+        // One that is new before the mark is still to be uploaded.
+        insert_entry(&mut cache, create_gradient(0.7));
+        let mark = cache.mark();
+        insert_entry(&mut cache, create_gradient(0.8));
+        cache.take_back(mark);
+        assert!(cache.has_changed());
+        assert_eq!(cache.cache.len(), 3);
     }
 
     #[test]

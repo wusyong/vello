@@ -8,6 +8,7 @@ use crate::util::{filter_chain, layout_glyphs_noto_colr, layout_glyphs_roboto};
 use glifo::Glyph;
 use std::sync::Arc;
 use vello_common::TextureId;
+use vello_common::color::AlphaColor;
 use vello_common::color::palette::css::{BLUE, GOLD, REBECCA_PURPLE, TOMATO, TRANSPARENT, WHITE};
 use vello_common::draw::{FillDraw, Layer};
 use vello_common::filter_effects::{EdgeMode, FilterPrimitive};
@@ -281,6 +282,20 @@ fn many_edges() -> Scene {
     scene
 }
 
+/// A scene of `count` gradients that no other `first` has, each with a ramp of its own.
+fn gradients(first: u32, count: u32) -> Scene {
+    let mut scene = Scene::new(SIZE, SIZE);
+    for i in 0..count {
+        let [_, r, g, b] = (first * count + i).to_be_bytes();
+        let color = AlphaColor::from_rgb8(r, g, b);
+        let gradient = Gradient::new_linear((0.0, 0.0), (100.0, 0.0))
+            .with_stops(&[color, GOLD, TOMATO, BLUE, color][..]);
+        let y = f64::from(i % u32::from(SIZE));
+        scene.fill(FillDraw::new(Rect::new(0.0, y, 100.0, y + 1.0), &gradient));
+    }
+    scene
+}
+
 fn record_scene(
     recorder: &mut Recorder,
     resources: &mut Resources,
@@ -426,6 +441,73 @@ fn remote_halves_agree_on_how_large_a_batch_is() {
     assert_eq!(play(commands, bytes), Ok(()));
     assert_eq!(play(commands - 1, bytes), Err(PlayError::TooLarge));
     assert_eq!(play(commands, bytes - 1), Err(PlayError::TooLarge));
+}
+
+#[test]
+fn remote_batches_stay_small_however_many_gradients_there_were() {
+    /// As many bytes as 64 of the gradients' ramps, which a batch has a few of.
+    const LIMITS: BatchLimits = BatchLimits {
+        commands: 1000,
+        bytes: 64 * 4096,
+    };
+    const GRADIENTS: u32 = 3;
+    let gpu = Gpu::new();
+    let settings = RenderSettings::default();
+    let (mut recorder, mut resources) = Recorder::new(settings.clone(), LIMITS, gpu.max_side());
+    let mut player = Player::new(&gpu.programs, settings, LIMITS);
+    let mut sizes = Vec::new();
+    for batch in 0..100 {
+        // One that is there all along, whose ramp moves as others go.
+        record_one(&mut recorder, &mut resources, 0, 0).unwrap();
+        let changing = gradients(batch, GRADIENTS);
+        record_scene(&mut recorder, &mut resources, 1, &changing).unwrap();
+        let mut words = Vec::new();
+        recorder.finish(&mut words);
+        sizes.push(size_of_val(&words[..]));
+        let targets = gpu.targets(2);
+        gpu.play(&mut player, &words, &targets).unwrap();
+        if batch % 33 == 0 {
+            assert_rendered(&gpu, 0, &targets[0]);
+        }
+    }
+    let largest = *sizes.iter().max().unwrap();
+    assert!(largest < LIMITS.bytes / 4, "{sizes:?}");
+}
+
+#[test]
+fn remote_recorder_takes_back_the_ramps_of_a_scene_that_is_too_much() {
+    let gpu = Gpu::new();
+    let limits = BatchLimits {
+        commands: 1000,
+        bytes: 64 * 4096,
+    };
+    let new = || Recorder::new(RenderSettings::default(), limits, gpu.max_side());
+    let finish = |recorder: &mut Recorder| {
+        let mut words = Vec::new();
+        recorder.finish(&mut words);
+        words
+    };
+    let (mut recorder, mut resources) = new();
+    let (mut other, mut other_resources) = new();
+    // Before and after the player has the ramps of the first.
+    for _ in 0..2 {
+        for (recorder, resources) in [
+            (&mut recorder, &mut resources),
+            (&mut other, &mut other_resources),
+        ] {
+            record_one(recorder, resources, 0, 0).unwrap();
+        }
+        let size = recorder.size();
+        let result = record_scene(&mut recorder, &mut resources, 1, &gradients(0, 100));
+        assert!(matches!(result, Err(RenderError::BatchTooLarge)));
+        assert_eq!(recorder.size(), size);
+        // As if there had only been the first, and so is what is drawn with new ramps.
+        assert_eq!(finish(&mut recorder), finish(&mut other));
+        let few = gradients(1, 3);
+        record_scene(&mut recorder, &mut resources, 0, &few).unwrap();
+        record_scene(&mut other, &mut other_resources, 0, &few).unwrap();
+        assert_eq!(finish(&mut recorder), finish(&mut other));
+    }
 }
 
 #[test]
