@@ -406,6 +406,108 @@ fn remote_player_draws_on_when_its_textures_grow() {
     }
 }
 
+/// What a player says it has must be all that it has, as that is how whoever has many players knows
+/// where the GPU's memory is.
+#[test]
+fn remote_player_tells_how_many_bytes_it_has() {
+    /// The side of an atlas page, and that of a layer texture.
+    const PAGE: u16 = 256;
+    const LAYER: u16 = 128;
+    /// A strip's.
+    const STRIP: u64 = 24;
+    let gpu = Gpu::new();
+    let memory_settings = MemorySettings {
+        glyph_atlas_config: AtlasConfig {
+            atlas_size: (PAGE, PAGE),
+            ..AtlasConfig::default()
+        },
+        layers_config: LayersConfig {
+            min_texture_size: SizeU16::new(LAYER),
+            ..LayersConfig::default()
+        },
+    };
+    let settings = RenderSettings::default().with_memory_settings(memory_settings);
+    let rgba = |side: u16| u64::from(side) * u64::from(side) * 4;
+    // The data of a batch are in textures as wide as this, by what a texel of each has.
+    let row = |texel: u64| u64::from(gpu.max_side().min(4096)) * texel;
+    let rows = |bytes: u64, texel| bytes.div_ceil(row(texel)).max(1) * row(texel);
+
+    let filters = |resources: &mut Resources| {
+        let mut scene = scene(2, resources);
+        for _ in 0..1500 {
+            let blur = filter_chain([FilterPrimitive::GaussianBlur {
+                std_deviation_x: 1.0,
+                std_deviation_y: 1.0,
+                edge_mode: EdgeMode::None,
+            }]);
+            scene.push_layer(Layer::default().with_filter(blur), Affine::IDENTITY);
+            scene.fill(FillDraw::new(Rect::new(0.0, 0.0, 9.0, 9.0), GOLD));
+            scene.pop_layer();
+        }
+        scene
+    };
+    // Each has one of what a player has grow: with it, how many pages of glyphs there are, and
+    // how many textures for layers, the scratch texture too, of what size.
+    type Made<'a> = &'a dyn Fn(&mut Resources) -> Scene;
+    let scenes: [(Made<'_>, u64, u64, u16); 7] = [
+        (&|resources| scene(4, resources), 0, 0, LAYER),
+        (&|_| many_edges(), 0, 0, LAYER),
+        (&|_| gradients(0, 3000), 0, 0, LAYER),
+        (&|resources| text("abc", resources), 1, 0, LAYER),
+        (&|_| one_layer(SIZE), 0, 1, LAYER),
+        (&|_| one_layer(LARGE), 0, 1, LARGE),
+        (&filters, 0, 3, LAYER),
+    ];
+    let mut grown = [false; 5];
+    for (index, (make, pages, layers, side)) in scenes.into_iter().enumerate() {
+        let limits = BatchLimits {
+            commands: 1 << 20,
+            bytes: 64 << 20,
+        };
+        let (mut recorder, mut resources) = Recorder::new(settings.clone(), limits, gpu.max_side());
+        let mut player = Player::new(&gpu.programs, settings.clone(), limits);
+        // A texel for the place of a texture that there isn't.
+        let least = 4 + 3 * row(16) + row(4);
+        assert_eq!(player.gpu_bytes(), least, "before the first batch");
+
+        let scene = make(&mut resources);
+        record_scene(&mut recorder, &mut resources, 0, &scene).unwrap();
+        let mut words = Vec::new();
+        recorder.finish(&mut words);
+        let target = texture(&gpu.device, scene.width(), scene.height());
+        gpu.play(&mut player, &words, &[target]).unwrap();
+        // What a batch begins with: how many strips, bytes and words there are.
+        let [strips, alphas, paints, filters, gradients] =
+            [words[0], words[1], words[2] * 4, words[3] * 4, words[4]].map(u64::from);
+        let data = [
+            strips * STRIP,
+            rows(alphas, 16),
+            rows(paints, 16),
+            rows(filters, 16),
+            rows(gradients, 4),
+        ];
+        let grows = [0, row(16), row(16), row(16), row(4)];
+        for ((grown, data), least) in grown.iter_mut().zip(data).zip(grows) {
+            *grown |= data > least;
+        }
+        let expected = 4 + data.iter().sum::<u64>() + pages * rgba(PAGE) + layers * rgba(side);
+        // Each upload of the first batch has a buffer, and those of the next share one that is
+        // twice as large as all of them, which takes the place of the others.
+        let uploads = player.gpu_bytes() - expected;
+        let uploaded: u64 = data.iter().filter(|data| !grows.contains(data)).sum();
+        assert!(uploads >= uploaded, "scene {index}, {uploads}");
+        let again = texture(&gpu.device, scene.width(), scene.height());
+        gpu.play(&mut player, &words, &[again]).unwrap();
+        let uploads = 2 * uploads;
+        assert_eq!(
+            player.gpu_bytes(),
+            expected + uploads,
+            "scene {index}, {data:?}"
+        );
+    }
+    assert_eq!(grown, [true; 5], "what no scene has grow isn't tested");
+}
+
 #[test]
 fn remote_player_wants_every_target_drawn() {
     let gpu = Gpu::new();

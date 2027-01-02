@@ -176,6 +176,13 @@ impl Player {
         }
     }
 
+    /// How many bytes of the GPU's memory the player has of its own: the glyph atlas, the layers,
+    /// the data of the batches and what uploads them, as large as they have grown. What a driver
+    /// adds to them isn't in it.
+    pub fn gpu_bytes(&self) -> u64 {
+        self.resources.bytes()
+    }
+
     /// Let go of `textures`, which no later batch draws.
     pub fn forget(&mut self, textures: &[TextureId]) {
         self.texture_bind_groups.retain(|bindings, _| {

@@ -31,8 +31,9 @@ use vello_common::image_cache::ImageCache;
 use vello_common::multi_atlas::AtlasConfig;
 use vello_common::{geometry::SizeU16, tile::Tile};
 use wgpu::{
-    BindGroup, BindGroupLayout, Buffer, BufferDescriptor, BufferViewMut, COPY_BUFFER_ALIGNMENT,
-    CommandEncoder, Device, Extent3d, Sampler, Texture, TextureView, TextureViewDescriptor,
+    BindGroup, BindGroupLayout, Buffer, BufferDescriptor, BufferSlice, BufferViewMut,
+    COPY_BUFFER_ALIGNMENT, CommandEncoder, Device, Extent3d, Sampler, Texture, TextureView,
+    TextureViewDescriptor,
     util::{DeviceExt, StagingBelt},
 };
 
@@ -46,6 +47,8 @@ pub(crate) struct StripBufferArena {
 #[derive(Debug)]
 pub(crate) struct UploadStagingBelt {
     pub(crate) belt: StagingBelt,
+    /// machopo: The belt's buffers, each as long as the belt has it: it doesn't tell of them.
+    buffers: Vec<Buffer>,
     capacity: u64,
     frame_allocated: u64,
 }
@@ -54,6 +57,7 @@ impl UploadStagingBelt {
     pub(crate) fn new(device: &Device) -> Self {
         Self {
             belt: StagingBelt::new(device.clone(), COPY_BUFFER_ALIGNMENT),
+            buffers: Vec::new(),
             capacity: COPY_BUFFER_ALIGNMENT,
             frame_allocated: 0,
         }
@@ -64,6 +68,7 @@ impl UploadStagingBelt {
         if self.frame_allocated > self.capacity && self.capacity < max_buffer_size {
             self.capacity = (self.frame_allocated * 2).min(max_buffer_size);
             self.belt = StagingBelt::new(device.clone(), self.capacity);
+            self.buffers.clear();
         }
         self.frame_allocated = 0;
     }
@@ -75,8 +80,26 @@ impl UploadStagingBelt {
         offset: u64,
         size: NonZeroU64,
     ) -> BufferViewMut {
+        let slice = self.allocate(size, NonZeroU64::new(COPY_BUFFER_ALIGNMENT).unwrap());
+        encoder.copy_buffer_to_buffer(slice.buffer(), slice.offset(), target, offset, size.get());
+        slice
+            .get_mapped_range_mut()
+            .expect("staging buffer must be mapped")
+    }
+
+    /// machopo: The belt's memory for an upload, its buffer noted.
+    pub(crate) fn allocate(&mut self, size: NonZeroU64, alignment: NonZeroU64) -> BufferSlice<'_> {
         self.frame_allocated += size.get();
-        self.belt.write_buffer(encoder, target, offset, size)
+        let slice = self.belt.allocate(size, alignment);
+        if !self.buffers.contains(slice.buffer()) {
+            self.buffers.push(slice.buffer().clone());
+        }
+        slice
+    }
+
+    /// machopo: How many bytes the belt's buffers have.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.buffers.iter().map(Buffer::size).sum()
     }
 
     pub(crate) fn upload_texture(
@@ -104,10 +127,7 @@ impl UploadStagingBelt {
         let bytes_per_row = texture.width() * bytes_per_texel;
         let rows = data_len.div_ceil(bytes_per_row as usize) as u32;
         let size = NonZeroU64::new(u64::from(rows) * u64::from(bytes_per_row)).unwrap();
-        self.frame_allocated += size.get();
-        let slice = self
-            .belt
-            .allocate(size, NonZeroU64::new(u64::from(bytes_per_texel)).unwrap());
+        let slice = self.allocate(size, NonZeroU64::new(u64::from(bytes_per_texel)).unwrap());
         {
             let mut view = slice
                 .get_mapped_range_mut()

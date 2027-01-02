@@ -4,11 +4,11 @@
 //! What a player of recorded batches uploads.
 
 use super::{GpuResources, UploadStagingBelt};
-use crate::render::common::DataTextureTooLarge;
+use crate::render::common::{DataTextureTooLarge, ScratchTexture};
 use crate::render::wgpu::passes::Programs;
 use core::num::NonZeroU64;
 use vello_common::geometry::RectU16;
-use wgpu::{CommandEncoder, Device, Extent3d, Texture};
+use wgpu::{CommandEncoder, Device, Extent3d, Texture, TextureView};
 
 impl UploadStagingBelt {
     /// Write `pixels`, or transparent ones, into `region` of an RGBA8 texture, in the order of the
@@ -26,8 +26,7 @@ impl UploadStagingBelt {
         let Some(size) = NonZeroU64::new(size) else {
             return;
         };
-        self.frame_allocated += size.get();
-        let slice = self.belt.allocate(size, NonZeroU64::new(4).unwrap());
+        let slice = self.allocate(size, NonZeroU64::new(4).unwrap());
         {
             let mut view = slice
                 .get_mapped_range_mut()
@@ -70,6 +69,31 @@ impl UploadStagingBelt {
 }
 
 impl GpuResources {
+    /// The bytes of its textures, of the buffer of its strips and of those it uploads by. What a
+    /// driver adds to lay them out isn't in it.
+    pub(crate) fn bytes(&self) -> u64 {
+        let data = [
+            self.alphas_texture.texture(),
+            &self.encoded_paints_texture.texture().texture,
+            &self.gradient_texture.texture().texture,
+            &self.filter_data_texture.texture().texture,
+        ];
+        let layers = self.layer_textures.iter().flatten();
+        let views = layers
+            .chain(self.scratch_texture.as_ref().map(ScratchTexture::get))
+            .chain([&self.placeholder_external_texture_view]);
+        let textures = self.atlas_textures.iter().chain(data);
+        textures
+            .chain(views.map(TextureView::texture))
+            .map(|texture| {
+                texture
+                    .format()
+                    .theoretical_memory_footprint(texture.size())
+            })
+            .chain([self.strips_arena.buffer.size(), self.staging_belt.bytes()])
+            .sum()
+    }
+
     /// The data part of [`prepare`](Self::prepare) for scenes that were encoded elsewhere, whose
     /// `gradients` are empty if they haven't changed. Returns whether the coverage has a new
     /// texture. The staging belt must be prepared already.
